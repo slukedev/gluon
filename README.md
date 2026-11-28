@@ -86,6 +86,9 @@ That's it. Gluon shows what it found on the server before it changes anything. M
 - **Sites.** Plain web pages you make, upload or edit in the browser, published at an address of
   their own, with the last few versions kept for rolling back.
 - **System.** OS updates, services, power, who's signed in over SSH, temperatures and memory by app.
+- **Automatic updates.** Off until you turn them on: Gluon itself, apps that run from a moving tag
+  (each app can follow the server's choice, always update or never), the system's packages, and a
+  restart when an update asks for one, all in one hour of the night you pick.
 - **Diagnostics.** A checkup that runs 60+ checks in seconds, targeted checks for "an app won't open"
   or "the internet is slow", and live use by app, traffic, connections, requests, processes and logs.
   A security checkup covers the firewall, IPv6, UPnP port openings on the router, SSH settings, keys
@@ -226,6 +229,24 @@ once a day in an hour you pick. Updating downloads the new version, builds it on
 in, and puts the previous version back if the new one doesn't come up healthy. Switching from Nightly
 back to Stable never downgrades on its own, and automatic updates never install a new major version
 without you. Installs from Umbrel's app store can also update through Umbrel.
+
+Three more switches there are off until you turn them on, and run in the same hour:
+
+- **Update apps automatically.** Each app whose image comes from a tag that moves (`latest`, `edge`)
+  gets the newer image when the registry has one: one app at a time, only that service recreated,
+  kept once its healthcheck passes (or it runs 30 seconds without restarting), and otherwise put back
+  on the image it had. An image that fails twice waits for you. Each app's Settings tab can follow
+  this switch, always update or never. Gluon, its Caddy, store apps, stopped apps and images pinned
+  by digest are never updated this way. Going back restores the image, not data a newer version
+  migrated.
+- **Update the system automatically.** Installs everything System → Updates lists, the same way the
+  Install button does, skipping a night when apt is busy. Two failures in a row wait for you. Needs
+  apt (Debian and Ubuntu).
+- **Restart when needed.** Restarts the server when an update left `/run/reboot-required`, never
+  while any update is running, at most once a night, and not again if it comes back still asking
+  for the same packages.
+
+Each success and failure shows in Activity and Alerts, and in notifications if you choose them.
 
 With automatic updates on, a Quark chat server Gluon set up updates in the same hour. Gluon keeps the
 new version only if Quark answers on it, and otherwise goes back to the one it had, with its settings
