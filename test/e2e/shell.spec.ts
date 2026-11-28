@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { actUntil, clickToOpen, expect, isPhone, open, openMainNav, test } from "./fixtures";
 
-// Without root, Gluon can't read the host's fstab, so Storage can only show its error.
+// Without root, Gluon can't read the host's fstab, so Storage lists the disks without it.
 const fstabReadable = (() => {
   try {
     accessSync("/proc/1/root/etc/fstab", constants.R_OK);
@@ -60,15 +60,11 @@ test.describe("every page", () => {
       const main = page.getByRole("main");
       await expect(main.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
       if (path === "/storage" && !fstabReadable) {
-        // The drives can't be read, but the page keeps its tabs and offers a retry in place.
+        // The startup mount list can't be read, but the disks still list and the page says what's missing.
         await expect(main.getByRole("tablist", { name: "Storage sections" })).toBeVisible();
-        const notice = main.getByRole("alert").filter({ hasText: "Couldn't read the drives" });
-        await expect(notice).toBeVisible();
-        const retry = notice.getByRole("button", { name: "Try again" });
-        const asked = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/storage");
-        await retry.click();
-        expect((await asked).ok()).toBe(false);
-        await expect(retry).toBeVisible();
+        await expect(main.getByRole("status").filter({ hasText: "startup mount list" })).toBeVisible();
+        await expect(main.getByRole("region", { name: "Disks" })).toBeVisible();
+        await expect(main.getByRole("alert").filter({ hasText: "Couldn't read the drives" })).toHaveCount(0);
       }
       if (path.startsWith("/settings/")) await expect(page.getByRole("heading", { level: 1 }), "one page title").toHaveCount(1);
       // Let the page's own data requests finish so their failures show up as console errors.
