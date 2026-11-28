@@ -134,7 +134,7 @@ a.item { cursor: pointer; }
 .selectTrigger[data-disabled] { opacity: 0.5; cursor: not-allowed; background: var(--sunk); }
 .selectTrigger:active:not([data-disabled]) { background: var(--panel-2); }
 @media (hover: hover) and (pointer: fine) {
-  .selectTrigger:hover:not([data-disabled]):not([data-popup-open]) { border-color: var(--faint); }
+  .selectTrigger:hover:not([data-disabled]):not([data-popup-open]) { border-color: color-mix(in oklab, var(--line-strong) 50%, var(--faint)); }
 }
 .selectIcon { display: grid; place-items: center; flex: none; }
 .selectIcon svg { width: 14px; height: 14px; color: var(--muted); transition: transform var(--dur-base) var(--ease-out); }

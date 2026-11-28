@@ -304,7 +304,7 @@
 .pickTrigger[data-popup-open] { border-color: var(--ink-2); }
 .pickTrigger:active { background: var(--panel-2); }
 @media (hover: hover) and (pointer: fine) {
-  .pickTrigger:hover:not([data-popup-open]) { border-color: var(--faint); }
+  .pickTrigger:hover:not([data-popup-open]) { border-color: color-mix(in oklab, var(--line-strong) 50%, var(--faint)); }
 }
 .pickIcon { display: grid; place-items: center; flex: none; width: 20px; height: 20px; color: var(--muted); }
 .pickIcon svg { width: 17px; height: 17px; }

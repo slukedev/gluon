@@ -61,7 +61,7 @@
 button.node { cursor: pointer; }
 button.node:active { transform: scale(calc(1 - 0.015 * var(--motion))); transition: transform var(--dur-press) var(--ease-out); }
 @media (hover: hover) and (pointer: fine) {
-  button.node:hover { background: var(--panel-2); border-color: var(--faint); }
+  button.node:hover { background: var(--panel-2); border-color: color-mix(in oklab, var(--line-strong) 50%, var(--faint)); }
 }
 .node[data-selected] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--panel-2); }
 .visitor.node, .visitor .node { border-style: dashed; background: transparent; }

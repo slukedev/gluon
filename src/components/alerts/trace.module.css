@@ -7,7 +7,7 @@
 .gap { stroke: var(--faint); stroke-dasharray: 2 2; fill: none; opacity: 0.7; }
 .latency { stroke: var(--ink-2); stroke-width: 1.25; fill: none; stroke-linejoin: round; stroke-linecap: round; opacity: 0.85; }
 .cursor { stroke: var(--ink); stroke-width: 1; }
-.trace[data-tall] .ok { stroke: color-mix(in oklab, var(--line-strong) 70%, var(--faint)); }
+.trace[data-tall] .ok { stroke: color-mix(in oklab, var(--line-strong) 85%, var(--faint)); }
 
 .readout {
   position: absolute;
