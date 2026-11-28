@@ -174,7 +174,7 @@ describe("automatic system updates", () => {
     await installNow();
     expect(runs().map((r) => r.outcome)).toEqual(["failed", "failed"]);
     expect(finding("auto-update:system")!.title).toBe("System updates stopped installing on their own");
-    expect(m.hostStatus().systemHeld).toMatch(/^Waiting for you: the last 2 runs failed/);
+    expect((await m.hostStatus()).systemHeld).toMatch(/^Waiting for you: the last 2 runs failed/);
 
     vi.setSystemTime(T0 + 2 * DAY);
     world.calls = [];
@@ -182,10 +182,20 @@ describe("automatic system updates", () => {
     expect(aptRuns()).toEqual([]);
   });
 
+  it("wait for a person when dpkg was interrupted, read without blocking the page", async () => {
+    turnOn({ system: true });
+    fs.mkdirSync(path.join(ROOT, "var", "lib", "dpkg", "updates"), { recursive: true });
+    fs.writeFileSync(path.join(ROOT, "var", "lib", "dpkg", "updates", "0001"), "");
+    const readSync = vi.mocked(fs.readFileSync);
+    const before = readSync.mock.calls.length;
+    expect((await m.hostStatus()).systemHeld).toBe("Waiting for you: an earlier update was interrupted. Run Repair in System → Updates.");
+    expect(readSync.mock.calls.length).toBe(before);
+  });
+
   it("show as unavailable on a server without apt", async () => {
     turnOn({ system: true });
     fs.rmSync(path.join(ROOT, "usr", "bin", "apt-get"));
-    expect(m.hostStatus().systemUnavailable).toBe("Needs apt, the installer Debian and Ubuntu use.");
+    expect((await m.hostStatus()).systemUnavailable).toBe("Needs apt, the installer Debian and Ubuntu use.");
     await m.updateHost();
     expect(world.calls).toEqual([]);
   });
@@ -247,7 +257,7 @@ describe("restarting when updates need it", () => {
     expect(await second).toBe(false);
     expect(world.restarts).toBe(1);
     expect(finding("auto-update:restart")?.title).toBe("The server still asks for a restart");
-    expect(m.hostStatus().rebootHeld).toBe("Waiting for you: it came back still asking for a restart.");
+    expect((await m.hostStatus()).rebootHeld).toBe("Waiting for you: it came back still asking for a restart.");
 
     // A person restarted it and the flag went away; the same packages asking next month is new.
     flag(null);

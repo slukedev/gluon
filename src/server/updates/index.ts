@@ -175,6 +175,8 @@ function options(detail: InstallDetail, latest: GithubTarget | null, relation: U
 async function evaluate(force = false): Promise<{ status: UpdatesStatus; certain: boolean }> {
   await watch();
   const install = detectInstall();
+  // Started now so its reads overlap the slower calls below.
+  const hostState = hostStatus().catch(() => ({ systemUnavailable: null, systemHeld: null, rebootHeld: null }));
   // What Umbrel's store offers depends only on how Gluon is installed: ask it while GitHub answers.
   const store = install.then((d) => (d.install.kind === "umbrel" ? umbrelStoreVersion(d.install.appId) : null)).catch(() => null);
   const [detail, c] = await Promise.all([install, check(force)]);
@@ -202,7 +204,7 @@ async function evaluate(force = false): Promise<{ status: UpdatesStatus; certain
       options: options(detail, latest, relation, await store),
       current: current ? toRun(current) : null,
       recent: all<Row>("SELECT * FROM self_updates ORDER BY started_at DESC LIMIT 8").map(toRun),
-      host: hostStatus(),
+      host: await hostState,
     },
   };
 }

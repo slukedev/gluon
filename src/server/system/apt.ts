@@ -1,5 +1,6 @@
 import "server-only";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { host, CommandError } from "../host/exec";
@@ -324,6 +325,25 @@ function procComm(pid: number): string {
   }
 }
 
+/** `targets`: the lock files' device:inode keys. Holders only; "->" lines are waiters. */
+function holdersIn(text: string, targets: Map<string, string>): { pid: number; lock: string }[] {
+  const out: { pid: number; lock: string }[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split("\n")) {
+    const m = line.match(/^\d+:\s+(?:->\s+)?\S+\s+\S+\s+\S+\s+(-?\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/i);
+    if (!m || line.includes("->")) continue; // "->" lines are waiters, not holders
+    const pid = Number(m[1]);
+    const key = `${parseInt(m[2]!, 16).toString(16)}:${parseInt(m[3]!, 16).toString(16)}:${m[4]}`;
+    const lock = targets.get(key);
+    if (!lock || pid <= 0) continue;
+    const k = `${pid}:${lock}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ pid, lock });
+  }
+  return out;
+}
+
 /** Processes holding apt/dpkg locks right now (read from /proc/locks, no fuser/lsof needed). */
 export function aptLockHolders(): AptLockHolder[] {
   const targets = new Map<string, string>();
@@ -342,21 +362,16 @@ export function aptLockHolders(): AptLockHolder[] {
   } catch {
     return [];
   }
-  const out: AptLockHolder[] = [];
-  const seen = new Set<string>();
-  for (const line of text.split("\n")) {
-    const m = line.match(/^\d+:\s+(?:->\s+)?\S+\s+\S+\s+\S+\s+(-?\d+)\s+([0-9a-f]+):([0-9a-f]+):(\d+)\s/i);
-    if (!m || line.includes("->")) continue; // "->" lines are waiters, not holders
-    const pid = Number(m[1]);
-    const key = `${parseInt(m[2]!, 16).toString(16)}:${parseInt(m[3]!, 16).toString(16)}:${m[4]}`;
-    const lock = targets.get(key);
-    if (!lock || pid <= 0) continue;
-    const k = `${pid}:${lock}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push({ pid, command: procComm(pid), lock });
-  }
-  return out;
+  return holdersIn(text, targets).map((h) => ({ ...h, command: procComm(h.pid) }));
+}
+
+/** Whether anything holds apt's locks, without blocking: for request paths, where /proc/locks may be long. */
+export async function aptLockedAsync(): Promise<boolean> {
+  const found = await Promise.all(APT_LOCKS.map((p) => fsp.stat(hostPath(p)).then((st) => [devKey(st.dev, st.ino), p] as const, () => null)));
+  const targets = new Map(found.filter((x): x is readonly [string, string] => !!x));
+  if (!targets.size) return false;
+  const text = await fsp.readFile("/proc/locks", "utf8").catch(() => "");
+  return holdersIn(text, targets).length > 0;
 }
 
 export function describeHolders(h: AptLockHolder[]): string {
@@ -367,6 +382,12 @@ export function describeHolders(h: AptLockHolder[]): string {
       ? "Another program (PackageKit) is installing software"
       : `Another update is running (${names.join(", ")})`;
   return `${who}. Try again when it finishes.`;
+}
+
+/** dpkgInterrupted, without blocking. */
+export async function dpkgInterruptedAsync(): Promise<boolean> {
+  const files = await fsp.readdir(hostPath("/var/lib/dpkg/updates")).catch(() => [] as string[]);
+  return files.some((f) => /^\d+$/.test(f)) && !(await aptLockedAsync());
 }
 
 /** dpkg was interrupted mid-install: files left in /var/lib/dpkg/updates. */

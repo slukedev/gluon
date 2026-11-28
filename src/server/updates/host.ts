@@ -1,5 +1,6 @@
 import "server-only";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import { now, one, run } from "../db";
 import { hostPath } from "../host/paths";
@@ -7,7 +8,7 @@ import { getSetting, publicBaseUrl } from "../settings";
 import { systemEvent } from "../audit";
 import { raise, resolve } from "../findings";
 import { assertNoAppWork } from "../apps/lock";
-import { aptLockHolders, dpkgInterrupted, isRefreshing, pendingUpdates, rebootStatus } from "../system/apt";
+import { aptLockHolders, dpkgInterrupted, dpkgInterruptedAsync, isRefreshing, pendingUpdates, rebootStatus } from "../system/apt";
 import { activeRun, startRun } from "../system/apt-runner";
 import { powerNow } from "../system/power";
 import { notifyEvent } from "../notify/dispatcher";
@@ -241,17 +242,61 @@ export async function updateHost(opts: { install?: boolean } = {}): Promise<bool
   return s.reboot ? restartIfAsked() : false;
 }
 
-/** For Settings → Updates: whether system updates can run here, and what's waiting for a person. */
-export function hostStatus(): { systemUnavailable: string | null; systemHeld: string | null; rebootHeld: string | null } {
+/** A host read that takes longer than this, or fails, counts as unknown. */
+const PROBE_MS = 1500;
+
+function probe<T>(p: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => {
+    timer = setTimeout(() => r(null), PROBE_MS);
+    timer.unref?.();
+  });
+  return Promise.race([p.catch(() => null), late]).finally(() => clearTimeout(timer));
+}
+
+async function rebootFlag(): Promise<{ required: boolean; packages: string[] }> {
+  const flag = await fsp.stat(hostPath("/run/reboot-required")).catch(() => null);
+  if (!flag) return { required: false, packages: [] };
+  const list = await fsp.readFile(hostPath("/run/reboot-required.pkgs"), "utf8").catch(() => "");
+  return { required: true, packages: [...new Set(list.split("\n").map((l) => l.trim()).filter(Boolean))] };
+}
+
+/**
+ * For Settings → Updates, on the request path: whether system updates can run here, and what's
+ * waiting for a person. Host files are read without blocking and in parallel; one that doesn't answer
+ * in time leaves its line unsaid rather than guessed.
+ */
+export async function hostStatus(): Promise<{ systemUnavailable: string | null; systemHeld: string | null; rebootHeld: string | null }> {
   const s = getSetting("updates");
-  const apt = aptAvailable();
+  const [apt, interrupted, flag] = await Promise.all([
+    probe(fsp.access(hostPath("/usr/bin/apt-get")).then(() => true, (e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? false : Promise.reject(e)))),
+    s.system ? probe(dpkgInterruptedAsync()) : null,
+    s.reboot ? probe(rebootFlag()) : null,
+  ]);
   const at = { now: now(), hour: new Date().getHours() };
-  // Whether it waits for a person doesn't depend on how many updates are waiting.
-  const sys = s.system && apt ? systemDecision(0, at) : null;
-  const boot = s.reboot ? rebootDecision(at).decision : null;
   const failed = systemFailedInARow();
+  // Only "waits for a person" is read from these, and that comes before how many updates are waiting
+  // or whether something is busy, so those are left neutral.
+  const sys =
+    s.system && apt
+      ? decideSystemAuto({ on: true, apt: true, windowHour: s.hour, hour: at.hour, now: at.now, pending: 0, aptBusy: false, interrupted: !!interrupted, otherUpdate: false, lastAutoStartedAt: 0, failedInARow: failed })
+      : null;
+  const last = newestReboot();
+  const boot = flag
+    ? decideRebootAuto({
+        on: true,
+        windowHour: s.hour,
+        hour: at.hour,
+        now: at.now,
+        required: flag.required,
+        packages: flag.packages,
+        anyUpdate: false,
+        last: last ? { plannedAt: last.planned_at, packages: JSON.parse(last.packages) as string[], cleared: !!last.cleared_at } : null,
+      })
+    : null;
   return {
-    systemUnavailable: apt ? null : "Needs apt, the installer Debian and Ubuntu use.",
+    // A missing apt-get says no; a slow or failed look says nothing.
+    systemUnavailable: apt === null ? null : apt ? null : "Needs apt, the installer Debian and Ubuntu use.",
     systemHeld:
       sys?.kind === "ask"
         ? sys.why === "interrupted"
