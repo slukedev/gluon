@@ -10,8 +10,8 @@ colors:
   line-strong: "#c7c4bb"
   ink: "#18181a"
   ink-2: "#45443f"
-  muted: "#6b6962"
-  faint: "#9a978e"
+  muted: "#5c5a54"
+  faint: "#6b6962"
   attn: "#d49b12"
   attn-strong: "#b8860b"
   attn-soft: "#f8edcd"
@@ -29,8 +29,8 @@ colors:
   line-strong-dark: "#36373c"
   ink-dark: "#ece7db"
   ink-2-dark: "#bdb8ac"
-  muted-dark: "#918d83"
-  faint-dark: "#6a675f"
+  muted-dark: "#9a968c"
+  faint-dark: "#86837d"
   attn-dark: "#f2c14e"
   attn-strong-dark: "#f5cd6b"
   attn-soft-dark: "#2e2715"
@@ -270,14 +270,15 @@ The build refuses the dark card-grid dashboard with coloured pill badges: no pil
 A warm neutral plate in two themes, one attention colour that means only "needs you", and a fault red that never appears without a glyph.
 
 ### Primary
-- **Graphite Ink** (ink / ink-dark): the working colour. Body text, headings, the running state line, primary buttons, the active tab indicator, the focus ring (2px solid, 2px offset). In dark mode it becomes a warm parchment so text reads as lamplight, not screen white.
+- **Graphite Ink** (ink / ink-dark): the working colour. Body text, headings, primary buttons, the active tab indicator, the focus ring (2px solid, 2px offset). In dark mode it becomes a warm parchment so text reads as lamplight, not screen white.
 - **Sodium** (attn, attn-strong, attn-soft, attn-ink; with -dark variants): the "needs you" signal. The doubled state line, the doubled mark in front of a needs-you count, the attention Notice wash (attn-soft), the announcement bar, and a usage-bar fill that has crossed its threshold. People can swap it for orange, magenta or cyan in Settings for colour vision; every swap redefines the same four tokens in both themes.
 
 ### Secondary
 - **Fault Red** (fault, fault-soft): something is broken. Always paired with a glyph (the short red line, the 5px rotated diamond before a field error, the short sidebar mark) or with words. Danger buttons use it as text over a tinted border; destructive confirmations may fill with it.
 
 ### Tertiary
-- **Settled Green** (ok, ok-soft) and **Signal Blue** (info): code-surface colours only. They tint diff insertions and syntax tokens in the compose editor and map ANSI green and blue in log viewers. They never carry product state; running is ink, not green.
+- **Settled Green** (ok, ok-soft): the running state line, the calm mood of the brand coil and the up-to-date mark, always on a form that carries the state without it. It also tints diff insertions and syntax tokens in the compose editor and maps ANSI green in log viewers.
+- **Signal Blue** (info): code-surface colour only. Syntax tokens and ANSI blue; it never carries product state.
 
 ### Neutral
 - **Bone / Graphite Ground** (ground / ground-dark): the page and the sidebar. Sticky bars in the page flow sit on ground or panel, solid.
@@ -285,14 +286,14 @@ A warm neutral plate in two themes, one attention colour that means only "needs 
 - **Plate Raised** (panel-2 / panel-2-dark): row hover, sticky day headers, affix segments.
 - **Sunk** (sunk / sunk-dark): usage-bar tracks, segmented-control wells, skeletons, disabled inputs, inline code.
 - **Hairline** (line / line-dark) and **Hairline Strong** (line-strong / line-strong-dark): all 1px rules and panel borders; the strong one for control borders, usage ticks and scrollbar thumbs.
-- **Ink 2, Muted, Faint** (ink-2, muted, faint and dark variants): secondary text, metadata and labels, placeholders and the stopped state. A "more contrast" preference darkens muted, faint, ink-2 and both hairlines.
+- **Ink 2, Muted, Faint** (ink-2, muted, faint and dark variants): secondary text, metadata and labels, placeholders and the stopped state. Faint is the lightest text tier and still meets WCAG AA (4.5:1) on ground, panel, panel-2 and sunk in both themes; muted sits a visible step above it and also meets AA on the soft attention, fault and ok washes. Hover borders that step up from line-strong use a 50% mix of line-strong and faint, not faint itself. A "more contrast" preference darkens muted, faint, ink-2 and both hairlines.
 
 ### Named Rules
 **The Sodium Means You Rule.** `--attn` appears only where the person has to act. It is never a chart "now" marker (those are ink-2), never the text selection (that is ink at 16%), never a filled button, never decoration. Remedies next to a sodium item are outlined buttons.
 
 **The Red Carries a Glyph Rule.** `--fault` never appears as colour alone. It rides on a short line, a diamond, a named state or a sentence, so the meaning survives for someone who cannot see red.
 
-**The Form Before Hue Rule.** State is read from the shape of a line first and its colour second. Running is ink, not green.
+**The Form Before Hue Rule.** State is read from the shape of a line first and its colour second. Running is green, and a solid line says the same thing without it.
 
 ## Typography
 
