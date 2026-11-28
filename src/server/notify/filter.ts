@@ -20,7 +20,7 @@ export function findingKind(f: { kind: string; severity: string }): NotifyKind |
 
 /** The log's event column for a noticed event. */
 export function eventOf(kind: NotifyKind): DeliveryEvent {
-  if (kind.startsWith("gluon.") || kind.startsWith("app.")) return "update";
+  if (kind.startsWith("gluon.") || kind.startsWith("app.") || kind.startsWith("system.")) return "update";
   if (kind.startsWith("signin.") || kind.startsWith("mfa.")) return "security";
   if (kind.startsWith("chat.")) return "chat";
   if (kind === "digest") return "digest";

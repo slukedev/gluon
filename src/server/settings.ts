@@ -77,8 +77,11 @@ const schemas = {
       hour: z.number().int().min(0).max(23),
       method: z.enum(["github", "umbrel", "casaos"]),
       nightlyTiming: z.enum(["asap", "hour"]).default("hour"),
+      apps: z.boolean().default(false),
+      system: z.boolean().default(false),
+      reboot: z.boolean().default(false),
     })
-    .default({ auto: false, channel: "stable", hour: 4, method: "github", nightlyTiming: "hour" }),
+    .default({ auto: false, channel: "stable", hour: 4, method: "github", nightlyTiming: "hour", apps: false, system: false, reboot: false }),
 } as const;
 
 export type SettingKey = keyof typeof schemas;

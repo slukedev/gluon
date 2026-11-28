@@ -396,6 +396,7 @@ interface RunRow {
   exit_code: number | null;
   summary: string | null;
   log: string | null;
+  auto?: number;
 }
 
 export const toRunSummary = (r: RunRow): UpdateRunSummary => ({

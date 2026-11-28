@@ -84,13 +84,17 @@ export function runBuffer(id: string): { lines: string[]; from: number } | null 
   return f ? { lines: f.lines.slice(), from: f.from } : null;
 }
 
+const record = (user: { id: string; username: string } | null, entry: Parameters<typeof systemEvent>[0], where?: { ip?: string; zone?: string }) =>
+  user ? audit(user, entry, where) : systemEvent(entry);
+
 export interface StartOptions {
   kind: "upgrade" | "repair";
   /** Only these packages (null = everything waiting). */
   packages: string[] | null;
 }
 
-export async function startRun(user: { id: string; username: string }, opts: StartOptions, where: { ip?: string; zone?: string }): Promise<UpdateRunSummary> {
+/** `user` null: the automatic system update, which installs everything waiting the way the button does. */
+export async function startRun(user: { id: string; username: string } | null, opts: StartOptions, where: { ip?: string; zone?: string }): Promise<UpdateRunSummary> {
   const s = st();
   if (s.starting) throw conflict("Updates are already starting.");
   s.starting = true;
@@ -140,13 +144,14 @@ export async function startRun(user: { id: string; username: string }, opts: Sta
           : ["/usr/bin/apt-get", ...aptOpts, "--with-new-pkgs", "upgrade"];
 
     run(
-      "INSERT INTO update_runs (id, kind, started_at, user_id, username, packages, outcome) VALUES (?, ?, ?, ?, ?, ?, 'running')",
+      "INSERT INTO update_runs (id, kind, started_at, user_id, username, packages, outcome, auto) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)",
       id,
       opts.kind,
       now(),
-      user.id,
-      user.username,
+      user?.id ?? null,
+      user?.username ?? null,
       packages ? JSON.stringify(packages) : null,
+      user ? 0 : 1,
     );
 
     try {
@@ -177,7 +182,7 @@ export async function startRun(user: { id: string; username: string }, opts: Sta
       } catch {
         /* ignore */
       }
-      audit(
+      record(
         user,
         {
           action: `system.updates.${opts.kind}`,
@@ -196,8 +201,8 @@ export async function startRun(user: { id: string; username: string }, opts: Sta
         ? "Started repairing interrupted updates"
         : packages
           ? `Started updating ${packages.length <= 3 ? packages.join(", ") : plural(packages.length, "package")}`
-          : `Started installing ${plural(count, "update")}`;
-    audit(
+          : `${user ? "Started installing" : "Started installing automatically"} ${plural(count, "update")}`;
+    record(
       user,
       {
         action: `system.updates.${opts.kind}`,
@@ -375,8 +380,11 @@ async function finish(f: Follower, state: UnitState) {
     detail: { runId: f.id, exitCode: state.exitCode },
     outcome: outcome === "ok" ? ("ok" as const) : ("failed" as const),
   };
-  if (user) audit(user, entry);
-  else systemEvent(entry);
+  record(user, entry);
+  if (row.auto) {
+    const { systemRunFinished } = await import("../updates/host");
+    await systemRunFinished({ id: f.id, ok: outcome === "ok", summary }).catch((e) => console.error("[gluon] reporting an automatic system update failed", e));
+  }
 
   // Clean up the transient unit and its log file (the log now lives in Gluon's database).
   await host("systemctl", ["stop", unitName(f.id)], {

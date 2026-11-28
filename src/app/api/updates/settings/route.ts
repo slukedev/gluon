@@ -12,18 +12,29 @@ const body = z.object({
   hour: z.number().int().min(0).max(23),
   method: z.enum(["github", "umbrel", "casaos"]),
   nightlyTiming: z.enum(["asap", "hour"]).default("hour"),
+  /** Left out by older pages, which keep what's saved. */
+  apps: z.boolean().optional(),
+  system: z.boolean().optional(),
+  reboot: z.boolean().optional(),
 });
+
+const SWITCHES = [
+  ["auto", "automatic updates"],
+  ["apps", "automatic app updates"],
+  ["system", "automatic system updates"],
+  ["reboot", "restarting when updates need it"],
+] as const;
 
 /** Automatic updates install code from the internet as root, so changing any of this asks for the password again. */
 export const PUT = route({ auth: "admin", body, recent: true }, async ({ user, body, ip, zone }) => {
   const before = getSetting("updates");
-  const after = setSetting("updates", body);
+  const after = setSetting("updates", { ...before, ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) });
   const switched = after.channel !== before.channel;
   if (switched) forgetCheck();
 
   const said: string[] = [];
   if (switched) said.push(`Switched Gluon updates to ${CHANNEL_NAME[after.channel]}`);
-  if (after.auto !== before.auto) said.push(after.auto ? "Turned on automatic updates" : "Turned off automatic updates");
+  for (const [key, what] of SWITCHES) if (after[key] !== before[key]) said.push(`${after[key] ? "Turned on" : "Turned off"} ${what}`);
   if (!said.length) said.push("Changed how Gluon updates");
   audit(user, { action: switched ? "gluon.update.channel" : "gluon.update.settings", target: "gluon", summary: said.join("; "), detail: { before, after } }, { ip, zone });
 

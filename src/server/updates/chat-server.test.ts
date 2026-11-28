@@ -134,7 +134,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(LIB, "uploads", "photo.jpg"), "big shared file");
   world.tags = new Map([[REF, OLD]]);
   for (const t of ["image_updates", "app_image_checks", "findings", "self_updates", "audit_log"]) db.run(`DELETE FROM ${t}`);
-  settings.setSetting("updates", { auto: true, channel: "stable", hour: 4, method: "github", nightlyTiming: "hour" });
+  settings.setSetting("updates", { auto: true, channel: "stable", hour: 4, method: "github", nightlyTiming: "hour", apps: false, system: false, reboot: false });
   db.run("INSERT INTO app_image_checks (ref, image_id, status, remote_digest, error, checked_at) VALUES (?, ?, 'newer', ?, NULL, ?)", REF, OLD, DIGEST, T0);
 });
 afterEach(() => vi.useRealTimers());
@@ -250,7 +250,7 @@ describe("updateChatServers", () => {
   it("waits for the automatic update hour, and does nothing with automatic updates off", async () => {
     vi.setSystemTime(new Date(2026, 10, 28, 13, 0).getTime());
     await settle(m.updateChatServers());
-    settings.setSetting("updates", { auto: false, channel: "stable", hour: 13, method: "github", nightlyTiming: "hour" });
+    settings.setSetting("updates", { auto: false, channel: "stable", hour: 13, method: "github", nightlyTiming: "hour", apps: false, system: false, reboot: false });
     await settle(m.updateChatServers());
     expect(world.composeCalls).toEqual([]);
     expect(rows()).toEqual([]);

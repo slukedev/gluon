@@ -138,11 +138,21 @@ describe("API access", () => {
   });
 
   it("asks admins to confirm it's them before anything that runs code or replaces Gluon", () => {
-    for (const p of ["terminal/sessions", "updates/apply", "updates/settings", "system/updates/apply", "apps/[id]/update"]) {
+    for (const p of ["terminal/sessions", "updates/apply", "updates/settings", "system/updates/apply", "apps/[id]/update", "apps/[id]/auto-update"]) {
       const r = routes.find((x) => x.path === p);
       expect(r, p).toBeDefined();
       expect(r!.src, p).toMatch(/recent: true|requireTerminalAuth\(session\)/);
     }
+  });
+
+  it("keeps automatic updates of Gluon, apps, the system and restarts to admins, read and write", () => {
+    for (const p of ["updates", "updates/settings", "apps/[id]/auto-update"]) {
+      const r = routes.find((x) => x.path === p);
+      expect(r, p).toBeDefined();
+      expect(new Set(r!.levels), p).toEqual(new Set(["admin"]));
+    }
+    // Both validate what they're sent.
+    for (const p of ["updates/settings", "apps/[id]/auto-update"]) expect(routes.find((x) => x.path === p)!.src, p).toMatch(/body: z\.object\(|, body, /);
   });
 
   it("decodes route params only through param(), which never throws on a stray %", () => {

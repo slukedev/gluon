@@ -444,4 +444,24 @@ export const migrations: string[] = [
   /* 17 · where the copy of the app's own data from before the update is, so going back restores it. */ `
   ALTER TABLE image_updates ADD COLUMN snapshot TEXT;
   `,
+
+  /* 18 · automatic updates of apps, the system and restarts, all off until an admin turns them on (the
+     switches live in the updates setting, whose defaults are off). image_updates rows say which kind of
+     app they updated, so a restart midway finishes each the way it started. An app's own choice is kept
+     only when it differs from following Settings. Restarts are written down before they're asked for,
+     so the next boot can say how it went. Admin subscriptions that had every kind get the new ones. */ `
+  ALTER TABLE image_updates ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
+  CREATE INDEX IF NOT EXISTS image_updates_outcome ON image_updates(outcome);
+  CREATE TABLE IF NOT EXISTS app_auto_update (
+    app_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('always', 'never')), updated_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  ALTER TABLE update_runs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE IF NOT EXISTS host_reboots (
+    id TEXT PRIMARY KEY, planned_at INTEGER NOT NULL, packages TEXT NOT NULL, boot_id TEXT,
+    outcome TEXT NOT NULL CHECK (outcome IN ('planned', 'ok', 'failed')), finished_at INTEGER, cleared_at INTEGER
+  );
+  UPDATE subscriptions SET filter = json_insert(json_insert(filter, '$.kinds[#]', 'system.updated'), '$.kinds[#]', 'system.restarted')
+   WHERE json_valid(filter) AND json_type(filter, '$.kinds') = 'array' AND json_array_length(filter, '$.kinds') = 14
+     AND user_id IN (SELECT id FROM users WHERE role = 'admin');
+  `,
 ];

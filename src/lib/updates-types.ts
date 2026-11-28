@@ -27,6 +27,26 @@ export interface UpdateSettings {
   hour: number;
   method: UpdateMethod;
   nightlyTiming: NightlyTiming;
+  /** Apps whose images run from a tag that moved, in the same hour. Each app can follow this, or not. */
+  apps: boolean;
+  /** The host's package updates (apt), in the same hour. */
+  system: boolean;
+  /** Restart the host in the same hour when an update asked for it. */
+  reboot: boolean;
+}
+
+/** One app's choice: what Settings says, or always, or never. */
+export type AppAutoMode = "follow" | "always" | "never";
+
+export interface AppAutoStatus {
+  mode: AppAutoMode;
+  /** What the server setting says, so "follow" can say what it follows. */
+  serverOn: boolean;
+  /** Why this app never updates on its own, whatever the choice. */
+  unavailable: string | null;
+  last: { at: number; outcome: "ok" | "failed" | "interrupted" | "running"; message: string | null } | null;
+  /** Why it isn't updating now, when that's worth saying. */
+  waiting: string | null;
 }
 
 export interface RunningBuild {
@@ -116,6 +136,14 @@ export interface UpdatesStatus {
   options: UpdateOption[];
   current: UpdateRun | null;
   recent: UpdateRun[];
+  /** The host side of automatic updates. */
+  host: {
+    /** null when apt is there; otherwise why system updates can't run. */
+    systemUnavailable: string | null;
+    /** Set when an automatic system update or restart is waiting for a person, and why. */
+    systemHeld: string | null;
+    rebootHeld: string | null;
+  };
 }
 
 export interface UpdateLog {

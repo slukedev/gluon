@@ -15,6 +15,8 @@ import type { User } from "../auth/users";
 import { CHANNEL_NAME, type GithubTarget, type UpdateChannel, type UpdateLog, type UpdateMethod, type UpdateOption, type UpdateRelation, type UpdateRun, type UpdateStage, type UpdatesStatus } from "@/lib/updates-types";
 import { decideAuto } from "./policy";
 import { recoverChatServerUpdates, updateChatServers } from "./chat-server";
+import { updateApps } from "./app-updates";
+import { hostStatus, settleReboots, updateHost } from "./host";
 import { REPO, changesSince, detectInstall, latestOnGithub, relate, runningBuild, umbrelStoreVersion, type InstallDetail } from "./source";
 
 /**
@@ -200,6 +202,7 @@ async function evaluate(force = false): Promise<{ status: UpdatesStatus; certain
       options: options(detail, latest, relation, await store),
       current: current ? toRun(current) : null,
       recent: all<Row>("SELECT * FROM self_updates ORDER BY started_at DESC LIMIT 8").map(toRun),
+      host: hostStatus(),
     },
   };
 }
@@ -439,8 +442,15 @@ async function startUpdateClaimed(opts: Parameters<typeof startUpdate>[0]): Prom
 }
 
 async function background(opts: { install?: boolean } = {}) {
-  // Before Gluon's own update, which would replace this process partway through.
+  // Before Gluon's own update, which would replace this process partway through. One at a time:
+  // Quark, then other apps, then the system's packages, then a restart if one was asked for.
   await updateChatServers(opts).catch((e) => console.error("[gluon] chat server update check failed", e));
+  await updateApps(opts).catch((e) => console.error("[gluon] app update check failed", e));
+  const restarting = await updateHost(opts).catch((e) => {
+    console.error("[gluon] system update check failed", e);
+    return false;
+  });
+  if (restarting) return;
   const { status: s, certain } = await evaluate();
   const settings = s.settings;
   const opt = s.options.find((o) => o.method === settings.method) ?? s.options[0];
@@ -506,6 +516,7 @@ onStart("updates", () => {
   // Finish the books on an update that replaced the previous process.
   setTimeout(() => void watch().catch(() => undefined), 15_000);
   setTimeout(() => void recoverChatServerUpdates(), 20_000);
+  setTimeout(() => void settleReboots().catch((e: unknown) => console.error("[gluon] checking a restart for updates failed", e)), 25_000);
   every(30 * 60_000, () => background());
   setTimeout(() => void background().catch(() => undefined), 60_000);
 });
