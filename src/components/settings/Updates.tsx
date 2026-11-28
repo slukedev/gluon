@@ -61,7 +61,7 @@ function buildName(d: UpdatesStatus): string {
 function errorText(e: unknown): string | undefined {
   return e instanceof Error ? e.message : undefined;
 }
-const cancelledReauth = (e: unknown) => e instanceof ApiError && e.code === "reauth";
+const cancelledReauth = (e: unknown) => e instanceof ApiError && (e.code === "reauth" || e.code === "reauth_cancelled");
 
 const STEPS = [
   { key: "download", label: "Download", description: "Fetch the new version" },
@@ -616,6 +616,13 @@ function Channel({ settings, save, setChecking }: { settings: UpdateSettings; sa
   );
 }
 
+const SWITCH_TOAST: Record<"auto" | "apps" | "system" | "reboot", [on: string, off: string]> = {
+  auto: ["Gluon updates automatically", "Gluon no longer updates automatically"],
+  apps: ["Apps update automatically", "Apps no longer update automatically"],
+  system: ["The system updates automatically", "The system no longer updates automatically"],
+  reboot: ["Restarts for updates are on", "Restarts for updates are off"],
+};
+
 function Automatic({ data, settings: st, save: write }: { data: UpdatesStatus; settings: UpdateSettings; save: SaveSettings }) {
   const fmt = useFormat();
   // Through the person's clock setting (12 or 24 hour), like every other time in Gluon.
@@ -626,7 +633,10 @@ function Automatic({ data, settings: st, save: write }: { data: UpdatesStatus; s
   async function save(next: Partial<UpdateSettings>) {
     try {
       await write(next);
-      if (next.auto !== undefined) toast.success(next.auto ? "Automatic updates are on" : "Automatic updates are off");
+      for (const key of ["auto", "apps", "system", "reboot"] as const) {
+        const v = next[key];
+        if (v !== undefined) toast.success(SWITCH_TOAST[key][v ? 0 : 1]);
+      }
     } catch (e) {
       if (!cancelledReauth(e)) toast.error("Couldn't save", { description: errorText(e) });
     }
@@ -639,22 +649,22 @@ function Automatic({ data, settings: st, save: write }: { data: UpdatesStatus; s
   const description = off
     ? undefined
     : !st.auto
-    ? "Off. You're told when one is out."
-    : asap
-      ? "On. Each nightly installs within about half an hour of landing."
-      : "On. At most once a day, at the hour below.";
+      ? "Off. You're told when one is out."
+      : asap
+        ? "On. Each nightly installs within about half an hour of landing."
+        : "On. At most once a day, at the hour below.";
+  const gluonLabel = nightly ? "Install nightlies automatically" : "Update Gluon automatically";
+  const noApt = data.host.systemUnavailable;
+  const inHour = (st.auto && !off && !asap) || st.apps || st.system || st.reboot;
 
   return (
     <Panel title="Automatic updates">
       <div className={s.rows}>
-        <SettingRow label={nightly ? "Install nightlies automatically" : "Install updates automatically"} description={description}>
-          <Switch checked={st.auto && !off} disabled={off} onChange={(v) => void save({ auto: v })} aria-label="Install updates automatically" />
+        <SettingRow label={gluonLabel} description={description}>
+          <Switch checked={st.auto && !off} disabled={off} onChange={(v) => void save({ auto: v })} aria-label={gluonLabel} />
         </SettingRow>
         {st.auto && !off && nightly && (
-          <SettingRow
-            label="How often"
-            description={asap ? "Never while another update is running." : undefined}
-          >
+          <SettingRow label="How often" description={asap ? "Never while another update is running." : undefined}>
             <Segmented
               value={st.nightlyTiming}
               onChange={(v) => void save({ nightlyTiming: v })}
@@ -666,7 +676,24 @@ function Automatic({ data, settings: st, save: write }: { data: UpdatesStatus; s
             />
           </SettingRow>
         )}
-        {st.auto && !off && !asap && (
+        {methods.length > 1 && (
+          <SettingRow label="Update from">
+            <Segmented value={st.method} onChange={(v) => void save({ method: v })} options={methods.map((m) => ({ value: m, label: METHOD_NAME[m] }))} aria-label="Where updates come from" />
+          </SettingRow>
+        )}
+        <SettingRow label="Update apps automatically" description={st.apps ? "Apps on a moving tag like latest, one at a time. An app that doesn't start goes back." : "Each app can choose for itself on its page."}>
+          <Switch checked={st.apps} onChange={(v) => void save({ apps: v })} aria-label="Update apps automatically" />
+        </SettingRow>
+        <SettingRow
+          label="Update the system automatically"
+          description={noApt ?? data.host.systemHeld ?? (st.system ? "Installs everything System → Updates lists." : undefined)}
+        >
+          <Switch checked={st.system && !noApt} disabled={!!noApt} onChange={(v) => void save({ system: v })} aria-label="Update the system automatically" />
+        </SettingRow>
+        <SettingRow label="Restart when needed" description={data.host.rebootHeld ?? (st.reboot ? "Only when an update asks for it, and never while one is running." : undefined)}>
+          <Switch checked={st.reboot} onChange={(v) => void save({ reboot: v })} aria-label="Restart when needed" />
+        </SettingRow>
+        {inHour && (
           <div className={`${s.reveal} ${s.revealRow}`}>
             <SettingRow label="When">
               <Select
@@ -677,11 +704,6 @@ function Automatic({ data, settings: st, save: write }: { data: UpdatesStatus; s
               />
             </SettingRow>
           </div>
-        )}
-        {methods.length > 1 && (
-          <SettingRow label="Update from">
-            <Segmented value={st.method} onChange={(v) => void save({ method: v })} options={methods.map((m) => ({ value: m, label: METHOD_NAME[m] }))} aria-label="Where updates come from" />
-          </SettingRow>
         )}
       </div>
     </Panel>

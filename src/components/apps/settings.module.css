@@ -8,3 +8,4 @@
 .actions { display: flex; justify-content: flex-end; }
 .meta { font-size: var(--text-xs); color: var(--muted); }
 @media (max-width: 720px) { .meta { display: none; } }
+.auto { display: grid; gap: 4px; padding: 0 0 14px; }

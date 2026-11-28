@@ -7,6 +7,7 @@ import { Field, Input, Switch, SettingRow, Checkbox, Segmented } from "@/compone
 import { Button } from "@/components/ui/Button";
 import { toast } from "@/components/ui/Toast";
 import { AppIcon } from "./AppIcon";
+import { AutoUpdate } from "./AutoUpdate";
 import s from "./settings.module.css";
 
 export function AppSettings({ app, members, onSaved }: { app: AppDetail; members: { id: string; name: string }[]; onSaved: () => void }) {
@@ -125,6 +126,8 @@ export function AppSettings({ app, members, onSaved }: { app: AppDetail; members
           Save changes
         </Button>
       </div>
+
+      <AutoUpdate appId={app.id} name={app.name} />
     </div>
   );
 }
