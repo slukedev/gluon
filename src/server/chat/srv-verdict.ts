@@ -38,7 +38,7 @@ export function srvFinding(v: SrvVerdictInput): FindingInput | null {
     detail: { domain: v.domain, route: v.routeId, records },
     remedy: fix
       ? { action: "chat.srv.fix", label: stale ? "Fix the records" : "Add the records", params: { domain: v.domain } }
-      : { action: "", label: "Show the records", href: v.appId ? `/apps/${encodeURIComponent(v.appId)}?tab=chat` : `/network?route=${encodeURIComponent(v.routeId)}` },
+      : { action: "", label: v.appId ? "Open the chat server" : "Open the address", href: v.appId ? `/apps/${encodeURIComponent(v.appId)}?tab=chat` : `/network?route=${encodeURIComponent(v.routeId)}` },
   };
 }
 

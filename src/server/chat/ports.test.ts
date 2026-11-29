@@ -189,7 +189,7 @@ describe("the DNS finding", () => {
     expect(f).toMatchObject({ id: "chat.srv:chat.example.com", kind: "chat.srv", severity: "fault", title: "Chat apps can't find chat.example.com" });
     expect(f.cause).toBe("Chat apps look for port 5222, but Quark is on 5322. Add these DNS records:");
     expect(srvRecordsOf(f.detail ?? null)).toHaveLength(3);
-    expect(f.remedy).toEqual({ action: "", label: "Show the records", href: "/apps/quark?tab=chat" });
+    expect(f.remedy).toEqual({ action: "", label: "Open the chat server", href: "/apps/quark?tab=chat" });
   });
 
   it("offers to set them when Cloudflare holds the domain, and says why not when it can't", () => {

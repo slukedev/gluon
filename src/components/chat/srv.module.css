@@ -23,29 +23,19 @@
   color: var(--muted);
 }
 .name, .target { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.label { white-space: nowrap; }
 .type { color: var(--ink-2); }
 .port { font-weight: 600; }
 .copy { justify-self: end; }
 
-/* Narrow: the name on its own line, the values as labelled pairs beneath it, the copy button beside. */
+/* Narrow: the name and its copy button on one line, the values as labelled pairs wrapping beneath. */
 @container (max-width: 620px) {
-  .head { display: none; }
-  .row {
-    grid-template-columns: repeat(4, max-content) minmax(0, 1fr);
-    grid-template-areas: "name name name name copy" "type pri wt port copy" "target target target target copy";
-    gap: 4px 14px;
-    padding: 10px 6px 10px 12px;
-    border-top: 0;
-  }
+  .row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 8px 6px 10px 12px; border-top: 0; }
   .row + .row { border-top: 1px solid var(--line); }
+  .row.head { display: none; }
   .head + .row { border-top: 0; }
-  .name { grid-area: name; font-weight: 600; }
-  .row > [data-label] { display: inline-flex; gap: 6px; align-items: baseline; }
+  .name { flex: 1 1 calc(100% - 52px); font-weight: 600; }
+  .copy { order: 1; align-self: center; }
+  .row > [data-label] { order: 2; display: inline-flex; gap: 6px; align-items: baseline; }
   .row > [data-label]::before { content: attr(data-label); font-family: var(--font-sans); font-size: var(--text-xs); color: var(--muted); font-weight: 400; }
-  .type { grid-area: type; }
-  .row > [data-label="Priority"] { grid-area: pri; }
-  .row > [data-label="Weight"] { grid-area: wt; }
-  .port { grid-area: port; }
-  .target { grid-area: target; }
-  .copy { grid-area: copy; align-self: center; }
 }

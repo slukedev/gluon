@@ -1,4 +1,5 @@
 "use client";
+import * as React from "react";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { srvRecordsOf, srvZoneLine, type SrvWant } from "@/lib/chat-srv";
 import s from "./srv.module.css";
@@ -23,7 +24,7 @@ export function SrvRecords({ records, label = "DNS records" }: { records: Pick<S
         {records.map((r) => (
           <div role="row" key={r.name} className={s.row}>
             <span role="cell" className={`${s.name} mono`}>
-              {r.name}
+              <DnsName name={r.name} />
             </span>
             <span role="cell" className={s.type} data-label="Type">
               SRV
@@ -53,6 +54,17 @@ export function SrvRecords({ records, label = "DNS records" }: { records: Pick<S
       )}
     </div>
   );
+}
+
+/** Long names wrap between labels, never inside "_xmpp-client". */
+function DnsName({ name }: { name: string }) {
+  const labels = name.split(".");
+  return labels.map((l, i) => (
+    <React.Fragment key={i}>
+      <span className={s.label}>{i < labels.length - 1 ? `${l}.` : l}</span>
+      {i < labels.length - 1 && <wbr />}
+    </React.Fragment>
+  ));
 }
 
 /** A chat DNS finding carries the records it asks for, so they can be copied straight from the list. */
