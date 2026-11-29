@@ -8,8 +8,6 @@
   margin: 0 auto;
   padding: 28px var(--gutter) 24px;
 }
-:global(:root[data-nav="enter"]) .page { animation: pageIn var(--dur-fast) var(--ease-out); }
-@keyframes pageIn { from { opacity: 0.5; transform: translateY(calc(4px * var(--motion))); } }
 @media (max-width: 900px) {
   .page { height: calc(100dvh - 56px - env(safe-area-inset-top)); min-height: 480px; padding-bottom: 16px; }
 }

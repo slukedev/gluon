@@ -33,9 +33,6 @@ export function sectionOf(pathname: string): string | null {
 export function SettingsFrame({ sections, children }: { sections: SettingsSection[]; children: React.ReactNode }) {
   const pathname = usePathname();
   const section = sectionOf(pathname);
-  // Picking another section from the list settles only the content in (Shell keeps the whole page still
-  // for clicks in the list); the first section shown arrives with the page.
-  const [firstPath] = React.useState(pathname);
   const active = section ?? "appearance";
   const wide = sections.find((x) => x.id === active)?.wide;
   // Problem reports waiting for a reply (the sidebar's account button shows the same count).
@@ -89,7 +86,7 @@ export function SettingsFrame({ sections, children }: { sections: SettingsSectio
             );
           })}
         </nav>
-        <div key={pathname} className={s.content} data-settle={pathname !== firstPath ? "" : undefined}>
+        <div key={pathname} className={s.content}>
           {children}
         </div>
       </div>

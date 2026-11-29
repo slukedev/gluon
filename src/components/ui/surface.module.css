@@ -1,8 +1,4 @@
 .page { padding: 28px max(var(--gutter), env(safe-area-inset-right)) calc(64px + env(safe-area-inset-bottom)) max(var(--gutter), env(safe-area-inset-left)); max-width: 1480px; margin: 0 auto; width: 100%; }
-/* A new page settles in after a pointer navigation. Keyboard jumps, query changes and the first load stay instant (Shell sets data-nav).
-   A loading stand-in (data-pending) stays still too: the page that replaces it settles instead. */
-:global(:root[data-nav="enter"]) .page:not([data-pending]) { animation: pageIn var(--dur-fast) var(--ease-out); }
-@keyframes pageIn { from { opacity: 0.5; transform: translateY(calc(4px * var(--motion))); } }
 .pageNarrow { max-width: 880px; }
 
 .header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 26px; flex-wrap: wrap; }
