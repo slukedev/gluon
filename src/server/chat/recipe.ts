@@ -1,6 +1,7 @@
 import type { AppSpec } from "@/lib/builder-types";
 import type { ChatServerKind, ChatSettings } from "@/lib/chat-types";
 import { isStandardPorts, QUARK_CONTAINER_PORTS, QUARK_PORTS, type QuarkPorts } from "@/lib/chat-ports";
+import { PROSODY_CERT_DIR, XMPP_S2S_PORT, type XmppSettings } from "../caddy/routes";
 
 /**
  * Gluon's gluon.cfg.lua (picked up by the image's conf.d/*.cfg.lua include) and the person's
@@ -25,7 +26,16 @@ export interface ChatInstall {
   ports?: QuarkPorts;
   /** Quark only: the server's public IPv4, which its call relay advertises. Left out when unknown. */
   externalIp?: string | null;
+  /**
+   * Quark only: Caddy's Docker network. Quark joins it and Caddy reaches the web side by name, so
+   * no web port is published on the host. Without one the web port is published as before.
+   */
+  proxyNetwork?: string | null;
 }
+
+/** The first line of the compose Gluon writes for Quark, which is how Gluon knows the file is its own. */
+export const QUARK_COMPOSE_HEADER = "# Quark, the chat (XMPP) server, set up by Gluon.";
+const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
@@ -94,6 +104,8 @@ services:
  * Quark writes quark.toml from the environment on first start; Gluon applies the settings through its
  * admin console after, so nothing here holds a setting Gluon manages.
  */
+const publicPort = (name: string, port: number, standard: number) => (Number.isInteger(port) && port > 0 && port < 65536 && port !== standard ? [`      ${name}: "${port}"`] : []);
+
 export function quarkRecipe(a: ChatInstall): AppSpec {
   const p = a.ports ?? QUARK_PORTS;
   const c = QUARK_CONTAINER_PORTS;
@@ -105,8 +117,33 @@ export function quarkRecipe(a: ChatInstall): AppSpec {
     ...(standard ? [] : [`      QUARK_TURN_PORT: "${p.turn}"`, `      QUARK_TURN_RELAY_MIN: "${p.relayMin}"`, `      QUARK_TURN_RELAY_MAX: "${p.relayMax}"`]),
     // Inside a container Quark only sees a bridge address; this is the one calls reach from outside.
     ...(a.externalIp && IPV4_RE.test(a.externalIp) ? [`      QUARK_TURN_EXTERNAL_IP: "${a.externalIp}"`] : []),
+    // What Quark tells chat apps and other servers about itself, when the host moved its ports.
+    // Quark won't start on anything but a real port, so only those, and only when they differ.
+    ...publicPort("QUARK_PUBLIC_C2S_PORT", p.c2s, c.c2s),
+    ...publicPort("QUARK_PUBLIC_C2S_TLS_PORT", p.tls, c.tls),
+    ...publicPort("QUARK_PUBLIC_S2S_PORT", p.s2s, c.s2s),
   ].join("\n");
-  const compose = `# Quark, the chat (XMPP) server, set up by Gluon.
+  const proxy = a.proxyNetwork && NETWORK_RE.test(a.proxyNetwork) ? a.proxyNetwork : null;
+  const web = proxy
+    ? ""
+    : `
+      # Web chat, file uploads and invite pages, reached through Caddy at https://${a.domain}.
+      - "${p.http}:${c.http}"`;
+  const networks = proxy
+    ? `
+    # Caddy reaches the web side (chat in a browser, file uploads, invite pages) on its own
+    # network, so Quark sees Caddy's address and nothing publishes that port on the host.
+    networks:
+      - default
+      - ${proxy}`
+    : "";
+  const topNetworks = proxy
+    ? `networks:
+  ${proxy}:
+    external: true
+`
+    : "";
+  const compose = `${QUARK_COMPOSE_HEADER}
 # Its config file is data/config/quark.toml. Gluon changes settings through Quark itself
 # (Apps, Quark, Chat server), and every change applies straight away.
 services:
@@ -122,17 +159,15 @@ ${env}
       - "${p.c2s}:${c.c2s}"
       - "${p.tls}:${c.tls}"
       # Other chat servers (federation).
-      - "${p.s2s}:${c.s2s}"
-      # Web chat, file uploads and invite pages, reached through Caddy at https://${a.domain}.
-      - "${p.http}:${c.http}"
+      - "${p.s2s}:${c.s2s}"${web}
       # The call relay: chat apps ask it for a route, then calls travel over the UDP range.
       - "${p.turn}:${p.turn}/udp"
       - "${p.turn}:${p.turn}/tcp"
-      - "${p.relayMin}-${p.relayMax}:${p.relayMin}-${p.relayMax}/udp"
+      - "${p.relayMin}-${p.relayMax}:${p.relayMin}-${p.relayMax}/udp"${networks}
     volumes:
       - \${APP_DATA_DIR}/data/config:/etc/quark
       - \${APP_DATA_DIR}/data/lib:/var/lib/quark
-`;
+${topNetworks}`;
   return {
     details: {
       name: "Quark",
@@ -165,3 +200,15 @@ export function checkableCompose(compose: string): string {
 }
 
 export const chatRecipe = (a: ChatInstall): AppSpec => (a.server === "quark" ? quarkRecipe(a) : prosodyRecipe(a));
+
+/** Through Caddy's network the web side is the container's own port; otherwise the published one. */
+export function chatXmpp(a: Pick<ChatInstall, "server">, settings: Pick<ChatSettings, "federation" | "web" | "files">, container: string, ports: QuarkPorts | null, proxied: boolean): XmppSettings {
+  const web = settings.files.on || settings.web;
+  return {
+    s2s_port: settings.federation ? (ports?.s2s ?? XMPP_S2S_PORT) : null,
+    http_port: !web ? null : proxied ? QUARK_CONTAINER_PORTS.http : (ports?.http ?? 5280),
+    cert_sync: { container, dir: a.server === "quark" ? QUARK_CERT_DIR : PROSODY_CERT_DIR },
+    ...(web && proxied ? { http_host: container } : {}),
+    ...(ports ? { tls_port: ports.tls } : {}),
+  };
+}

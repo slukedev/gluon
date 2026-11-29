@@ -11,6 +11,9 @@ import { reloadProsody, rereadConfig, restartProsody, settingsBackup, writeSetti
 import { setQuarkSettings, type QuarkTarget } from "./quark";
 import { toQuarkSettings } from "./quark-map";
 import { chatSnapshot, chatTarget, type ChatTarget } from "./backend";
+import { caddyNetwork, containerNetworks } from "./proxy";
+import { onNetwork } from "./proxy-net";
+import { QUARK_CONTAINER_PORTS } from "@/lib/chat-ports";
 import type { ChatSettings, ChatSnapshot } from "@/lib/chat-types";
 
 export type Where = { ip: string; zone: string };
@@ -36,11 +39,18 @@ function publishedWebPort(t: { app: ChatTarget["app"]; id: string }): number | n
 }
 
 /** Point the chat domain's web address at the chat server's web port, for browser chat and uploads. */
-async function ensureWebSide(user: User, where: Where, t: { app: ChatTarget["app"]; id: string }, host: string): Promise<string | null> {
+async function ensureWebSide(user: User, where: Where, t: { app: ChatTarget["app"]; id: string; name: string }, host: string): Promise<string | null> {
   const cfg = currentConfig();
   const r = cfg.routes.find((x) => x.type === "subdomain" && x.host === host && !!x.xmpp);
   if (!r || r.type !== "subdomain" || !r.xmpp) return `There's no chat address for ${host} on Network yet, so browsers and uploads can't reach the chat server. Add it in Network.`;
   if (r.xmpp.http_port) return null;
+  // On Caddy's network Caddy reaches the container by name, and nothing needs publishing.
+  const caddy = await caddyNetwork();
+  if (caddy && onNetwork(await containerNetworks(t.id).catch(() => null), caddy.network)) {
+    const routes = cfg.routes.map((x) => (x.id === r.id && x.type === "subdomain" && x.xmpp ? { ...x, xmpp: { ...x.xmpp, http_port: QUARK_CONTAINER_PORTS.http, http_host: t.name } } : x));
+    await saveRoutes(user, where, { rev: configRev(cfg), routes, fallback: cfg.fallback });
+    return null;
+  }
   const port = publishedWebPort(t);
   if (!port) return `${t.app.name} doesn't publish its web port (5280), so Caddy can't send uploads to it. Publish 5280 in the app's compose file.`;
   const routes = cfg.routes.map((x) => (x.id === r.id && x.type === "subdomain" && x.xmpp ? { ...x, xmpp: { ...x.xmpp, http_port: port } } : x));

@@ -7,7 +7,7 @@ import { audit } from "../audit";
 import { AppError } from "../errors";
 import { appDetail, createDraft } from "../appstore/service";
 import { serverChecks } from "../appstore/checks";
-import { configRev, PROSODY_CERT_DIR, tryReadConfig, XMPP_C2S_PORT, XMPP_S2S_PORT } from "../caddy/routes";
+import { configRev, tryReadConfig, XMPP_C2S_PORT } from "../caddy/routes";
 import { networkStatus } from "../network/status";
 import { currentConfig, saveRoutes } from "../network/routes-service";
 import { chatSnapshot, createAccount, prosodyFor, updateAccount, writeConfd } from "./prosody";
@@ -19,8 +19,10 @@ import { docker } from "../docker/client";
 import { getApp, invalidateApps, listApps } from "../docker/apps";
 import { getSetting, publicBaseUrl } from "../settings";
 import { newPassword, type Where } from "./service";
-import { checkableCompose, chatRecipe, DOMAIN_RE, installSettings, QUARK_CERT_DIR, QUARK_TURN, type ChatInstall } from "./recipe";
+import { chatXmpp, checkableCompose, chatRecipe, DOMAIN_RE, installSettings, QUARK_TURN, type ChatInstall } from "./recipe";
 import { alternatePortNotes, isStandardPorts, pickPortSet, QUARK_ALT_PORTS, QUARK_PORT_SETS, quarkPortsFrom, type QuarkPorts } from "@/lib/chat-ports";
+import { applyTrustedProxies, caddyNetwork, containerNetworks } from "./proxy";
+import { onNetwork } from "./proxy-net";
 import type { ChatServerKind, ChatSettings } from "@/lib/chat-types";
 
 /** The ports each server publishes, in words, for when one is taken. */
@@ -77,7 +79,8 @@ export async function startChatInstall(user: User, where: Where, a: ChatInstall)
   if (!DOMAIN_RE.test(a.domain)) throw new AppError("invalid", "Enter a domain like chat.example.com.", 400, { field: "domain" });
   const plan = await installPlan(a.domain, a.server);
   if (plan.conflicts.length) throw new AppError("ports_taken", `${plan.conflicts[0]} ${PORTS_NEEDED[a.server]}`, 409);
-  const spec = chatRecipe(a.server === "quark" ? { ...a, ports: plan.ports ?? undefined, externalIp: await publicIpv4() } : a);
+  const proxy = a.server === "quark" && tryReadConfig() ? await caddyNetwork(0) : null;
+  const spec = chatRecipe(a.server === "quark" ? { ...a, ports: plan.ports ?? undefined, externalIp: await publicIpv4(), proxyNetwork: proxy?.network ?? null } : a);
   return createDraft(user, where, { source: "compose", spec: { ...spec, details: { ...spec.details, slug: await freeSlug(a.server) } } });
 }
 
@@ -109,13 +112,14 @@ export async function finishChatInstall(user: User, where: Where, draftId: strin
   const notes: string[] = [];
   const settings: ChatSettings = { ...a.settings, contact: a.settings.contact ?? `${a.username}@${a.domain}` };
   const password = newPassword();
-  const container = a.server === "quark" ? await setUpQuark(appId, a, settings, password) : await setUpProsody(appId, a, settings, password);
+  const quark = a.server === "quark" ? await setUpQuark(appId, a, settings, password, notes) : null;
+  const container = quark ? quark.name : await setUpProsody(appId, a, settings, password);
 
   // Quark may have got the alternate ports; read them back from what the container publishes.
   const ports = a.server === "quark" ? await installedQuarkPorts(appId) : null;
   if (ports && !isStandardPorts(ports)) notes.push(...alternatePortNotes(a.domain, ports));
 
-  const routeAdded = await publishChatDomain(user, where, appId, a, settings, container, ports, notes);
+  const routeAdded = await publishChatDomain(user, where, appId, a, settings, container, ports, quark?.proxied ?? false, notes);
   audit(user, { action: "chat.install", target: appId, summary: `Set up a ${a.server === "quark" ? "Quark" : "Prosody"} chat server for ${a.domain} with ${a.username}@${a.domain} as admin` }, where);
   return { appId, jid: `${a.username}@${a.domain}`, password, routeAdded, notes };
 }
@@ -124,7 +128,7 @@ export async function finishChatInstall(user: User, where: Where, draftId: strin
  * Quark writes its own config from the environment on first start, so Gluon waits for its admin
  * console to answer and serve the domain before applying settings. Every step is safe to run again.
  */
-async function setUpQuark(appId: string, a: ChatInstall, settings: ChatSettings, password: string): Promise<string> {
+async function setUpQuark(appId: string, a: ChatInstall, settings: ChatSettings, password: string, notes: string[]): Promise<{ name: string; proxied: boolean }> {
   const app = await getApp(appId);
   if (!app?.containers.some((c) => QUARK_IMAGE_RE.test(c.image))) throw new AppError("not_ready", "Can't find the Quark container.", 409);
   const t = await until("Quark starting", async () => {
@@ -142,7 +146,19 @@ async function setUpQuark(appId: string, a: ChatInstall, settings: ChatSettings,
     if (!isAccountExists(e)) throw e;
     await updateQuarkAccount(t, { host: a.domain, user: a.username, password, signOut: true });
   }
-  return t.name;
+  return { name: t.name, proxied: await trustCaddy(t, notes) };
+}
+
+/** Quark on Caddy's network believes Caddy, and only Caddy, about HTTPS. */
+async function trustCaddy(t: { id: string; name: string }, notes: string[]): Promise<boolean> {
+  const caddy = await caddyNetwork(0);
+  if (!caddy || !onNetwork(await containerNetworks(t.id).catch(() => null), caddy.network)) return false;
+  try {
+    await applyTrustedProxies(t, caddy.addresses);
+  } catch (e) {
+    notes.push(`Couldn't tell Quark to trust Caddy (${(e as Error).message.replace(/\.$/, "")}), so web chat may not work yet. Gluon tries again shortly.`);
+  }
+  return true;
 }
 
 async function installedQuarkPorts(appId: string): Promise<QuarkPorts> {
@@ -178,7 +194,7 @@ async function setUpProsody(appId: string, a: ChatInstall, settings: ChatSetting
   return t2.name;
 }
 
-async function publishChatDomain(user: User, where: Where, appId: string, a: ChatInstall, settings: ChatSettings, container: string, ports: QuarkPorts | null, notes: string[]): Promise<boolean> {
+async function publishChatDomain(user: User, where: Where, appId: string, a: ChatInstall, settings: ChatSettings, container: string, ports: QuarkPorts | null, proxied: boolean, notes: string[]): Promise<boolean> {
   let routeAdded = false;
   const cfg = tryReadConfig();
   if (!cfg) notes.push("Gluon isn't connected to a Caddy setup, so add the chat domain's DNS and certificate yourself.");
@@ -194,7 +210,7 @@ async function publishChatDomain(user: User, where: Where, appId: string, a: Cha
       app: appId,
       host: a.domain,
       backend: { host: "host.docker.internal", port: ports?.c2s ?? XMPP_C2S_PORT, tls: false },
-      xmpp: { s2s_port: settings.federation ? (ports?.s2s ?? XMPP_S2S_PORT) : null, http_port: settings.files.on || settings.web ? (ports?.http ?? 5280) : null, cert_sync: { container, dir: a.server === "quark" ? QUARK_CERT_DIR : PROSODY_CERT_DIR } },
+      xmpp: chatXmpp(a, settings, container, ports, proxied),
     };
     try {
       await saveRoutes(user, where, { rev: configRev(current), routes: [...current.routes, route], fallback: current.fallback });

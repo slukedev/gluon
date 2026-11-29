@@ -20,7 +20,7 @@ import { probeDirectTls, mumblePing } from "./voice-probe";
 import { REACH_PROBING, lanSide, outsideOutcomes, targetKey, webControl, type ReachTarget } from "./reach";
 import { reachVerdict, type ReachProbe } from "./reach-verdict";
 import { OWN_CERT_WARN_DAYS } from "./own-cert-check";
-import type { DnsResult, HttpsModeT, NetworkStatus, ProbeState, PublicReach, ReachOutcome, RouteAppRef, RouteStatus, TlsResult, VoiceStatus, XmppStatus } from "@/lib/network-types";
+import type { BackendResult, DnsResult, HttpsModeT, NetworkStatus, ProbeState, PublicReach, ReachOutcome, RouteAppRef, RouteStatus, TlsResult, VoiceStatus, XmppStatus } from "@/lib/network-types";
 
 export { xmppVerdict };
 
@@ -152,6 +152,13 @@ function ownCertTls(t: TlsResult, host: string): TlsResult {
 }
 
 type ChatRoute = SubdomainRoute & { xmpp: NonNullable<SubdomainRoute["xmpp"]> };
+
+/** A web side on Caddy's own network can't be reached from here, only through Caddy: a 502 means Caddy can't reach it either. */
+async function webSideViaCaddy(r: ChatRoute, container: string, port: number): Promise<BackendResult> {
+  const res = await probeHttpViaCaddy(r.host, "/http-bind", 5000, httpsMode(r) === "http");
+  const down = res.status === null || res.status === 502 || res.status === 503 || res.status === 504;
+  return { host: container, port, reachable: !down, ms: res.ms, error: down ? (res.error ?? `Caddy can't reach ${container} on port ${port}`) : null };
+}
 type VoiceRoute = SubdomainRoute & { voice: NonNullable<SubdomainRoute["voice"]> };
 
 /** The host port a route's app publishes for `containerPort`, e.g. XMPP's direct-TLS 5223. */
@@ -171,7 +178,7 @@ async function chatStatus(r: ChatRoute, certDays: number, directTlsPort: number 
     checkSrv("xmpp-server", r.host, x.s2s_port, XMPP_S2S_PORT),
     probeXmppCached({ host, port: r.backend.port, domain: r.host, kind: "client", certDays }, age),
     x.s2s_port ? probeXmppCached({ host, port: x.s2s_port, domain: r.host, kind: "server", certDays }, age) : Promise.resolve(null),
-    x.http_port && httpsMode(r) !== "none" ? probeBackend(host, x.http_port) : Promise.resolve(null),
+    x.http_port && httpsMode(r) !== "none" ? (x.http_host ? webSideViaCaddy(r, x.http_host, x.http_port) : probeBackend(host, x.http_port)) : Promise.resolve(null),
     directTlsPort ? throttled(`xmpp-tls:${host}:${directTlsPort}:${r.host}`, age, () => probeDirectTls(host, directTlsPort, r.host, certDays, "The chat server")) : Promise.resolve(null),
   ]);
   const { openRegistration, ...c2sPort } = c2s;

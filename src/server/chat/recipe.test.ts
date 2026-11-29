@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { chatServerOf, serviceKind } from "@/lib/service-kind";
 import { installBody, toInstall } from "./install-schema";
-import { chatRecipe, installSettings, QUARK_IMAGE, quarkRecipe } from "./recipe";
+import { chatRecipe, chatXmpp, installSettings, QUARK_COMPOSE_HEADER, QUARK_IMAGE, quarkRecipe } from "./recipe";
+import { attachToProxy, publishesWebPort } from "./quark-compose";
+import { sameList, trustedProxiesIn, withTrustedProxies } from "./quark-toml";
+import { onNetwork, pickCaddyNetwork } from "./proxy-net";
 import { QUARK_ALT_PORTS, QUARK_PORTS } from "@/lib/chat-ports";
 import { parseCompose, readServices } from "@/lib/builder/compose";
 
@@ -92,5 +95,183 @@ describe("Quark's recipe on the alternate ports", () => {
   it("leaves Prosody's recipe as it was", () => {
     const p = chatRecipe({ ...install, server: "prosody", ports: alt }).compose;
     expect([...p.matchAll(/^\s+- "(\d[^"]*)"$/gm)].map((m) => m[1])).toEqual(["5222:5222", "5269:5269", "5280:5280"]);
+  });
+});
+
+describe("Quark on Caddy's network", () => {
+  const service = (compose: string) => {
+    const parsed = parseCompose(compose);
+    if (!parsed.ok) throw new Error("bad compose");
+    return { doc: parsed.doc, svc: readServices(parsed.doc)[0]! };
+  };
+
+  it("joins Caddy's network as an existing one and publishes no web port", () => {
+    const { compose } = quarkRecipe({ ...install, proxyNetwork: "proxy" });
+    const { doc, svc } = service(compose);
+    expect(svc.ports.some((p) => p.container === 5280)).toBe(false);
+    expect(svc.ports.map((p) => p.host)).toContain(5222);
+    expect(svc.networks).toEqual(["default", "proxy"]);
+    expect(doc.toJS().networks).toEqual({ proxy: { external: true } });
+  });
+
+  it("publishes the web port as before when Caddy isn't on a network Quark can join", () => {
+    for (const proxyNetwork of [null, undefined, "bad name\n  evil: x"]) {
+      const { svc, doc } = service(quarkRecipe({ ...install, proxyNetwork }).compose);
+      expect(svc.ports.find((p) => p.container === 5280)?.host).toBe(5280);
+      expect(doc.toJS().networks).toBeUndefined();
+    }
+  });
+
+  it("tells Quark its public ports only when the host moved them", () => {
+    const alt = quarkRecipe({ ...install, ports: QUARK_ALT_PORTS[0] }).compose;
+    expect(alt).toContain('QUARK_PUBLIC_C2S_PORT: "5322"');
+    expect(alt).toContain('QUARK_PUBLIC_C2S_TLS_PORT: "5323"');
+    expect(alt).toContain('QUARK_PUBLIC_S2S_PORT: "5369"');
+    expect(quarkRecipe(install).compose).not.toContain("QUARK_PUBLIC_");
+    // Only real, moved ports: a 0 or a stray value would stop Quark starting.
+    const odd = quarkRecipe({ ...install, ports: { ...QUARK_ALT_PORTS[0]!, c2s: 0, tls: 5223, s2s: Number.NaN } }).compose;
+    expect(odd).not.toContain("QUARK_PUBLIC_");
+    expect(alt).not.toContain("QUARK_PUBLIC_S2S_TLS_PORT");
+    // Trust comes from quark.toml, never an environment variable that would later override it.
+    expect(alt).not.toContain("TRUSTED_PROXIES");
+  });
+
+  it("starts with the header Gluon recognises its own file by", () => {
+    expect(quarkRecipe(install).compose.split("\n")[0]).toBe(QUARK_COMPOSE_HEADER);
+  });
+
+  it("points the chat address's web side at the container on Caddy's network, or the published port", () => {
+    const settings = installSettings("chat.example.com");
+    expect(chatXmpp({ server: "quark" }, settings, "quark-quark-1", QUARK_ALT_PORTS[0]!, true)).toEqual({ s2s_port: 5369, http_port: 5280, cert_sync: { container: "quark-quark-1", dir: "/etc/quark/certs" }, http_host: "quark-quark-1", tls_port: 5323 });
+    expect(chatXmpp({ server: "quark" }, settings, "quark-quark-1", QUARK_ALT_PORTS[0]!, false)).toMatchObject({ http_port: 5380, tls_port: 5323 });
+    expect(chatXmpp({ server: "quark" }, settings, "quark-quark-1", QUARK_ALT_PORTS[0]!, false)).not.toHaveProperty("http_host");
+    expect(chatXmpp({ server: "prosody" }, { ...settings, web: false, files: { ...settings.files, on: false }, federation: false }, "prosody-1", null, false)).toEqual({ s2s_port: null, http_port: null, cert_sync: { container: "prosody-1", dir: "/etc/prosody/certs" } });
+  });
+});
+
+describe("moving an installed Quark onto Caddy's network", () => {
+  const before = `# Quark, made with Gluon's app builder.
+# Gluon rewrites this file whenever the app is published; edit the app in Gluon instead.
+
+services:
+  quark:
+    image: ghcr.io/slukedev/quark:edge
+    restart: unless-stopped
+    ports:
+      - "5322:5222"
+      - "5323:5223"
+      - "5369:5269"
+      - "5380:5280"
+      - "3479:3479/udp"
+    volumes:
+      - \${APP_DATA_DIR}/data/config:/etc/quark
+name: quark
+`;
+
+  it("drops the web port, joins the network and keeps everything else as written", () => {
+    const out = attachToProxy(before, "proxy")!;
+    expect(out.changed).toBe(true);
+    expect(out.service).toBe("quark");
+    expect(out.text).toContain("# Gluon rewrites this file whenever the app is published");
+    expect(out.text).not.toContain("5380:5280");
+    expect(out.text).toContain('- "5322:5222"');
+    expect(publishesWebPort(out.text)).toBe(false);
+    expect(publishesWebPort(before)).toBe(true);
+    const parsed = parseCompose(out.text);
+    if (!parsed.ok) throw new Error("bad yaml");
+    expect(readServices(parsed.doc)[0]!.networks).toEqual(["default", "proxy"]);
+    expect(parsed.doc.toJS().networks).toEqual({ proxy: { external: true } });
+    expect(parsed.doc.toJS().name).toBe("quark");
+    // Doing it again changes nothing.
+    expect(attachToProxy(out.text, "proxy")).toMatchObject({ changed: false, text: out.text });
+  });
+
+  it("adds to networks the service already joins, in either form", () => {
+    const listed = attachToProxy(before.replace("    volumes:", "    networks:\n      - default\n      - other\n    volumes:"), "proxy")!;
+    expect(listed.text).toMatch(/- other\n\s+- proxy/);
+    const mapped = attachToProxy(before.replace("    volumes:", "    networks:\n      default:\n        aliases: [chat]\n    volumes:"), "proxy")!;
+    const parsed = parseCompose(mapped.text);
+    if (!parsed.ok) throw new Error("bad yaml");
+    expect(parsed.doc.toJS().services.quark.networks).toEqual({ default: { aliases: ["chat"] }, proxy: null });
+  });
+
+  it("won't touch files it can't change safely", () => {
+    expect(attachToProxy(before.replace("    restart:", "    network_mode: host\n    restart:"), "proxy")).toBeNull();
+    // A network of the same name the app makes itself isn't Caddy's.
+    expect(attachToProxy(`${before}networks:\n  proxy:\n    driver: bridge\n`, "proxy")).toBeNull();
+    expect(attachToProxy(before.replace("image: ghcr.io/slukedev/quark:edge", "image: nginx"), "proxy")).toBeNull();
+    expect(attachToProxy("services: [", "proxy")).toBeNull();
+    expect(attachToProxy(`${before.replace("name: quark\n", "")}  quark2:\n    image: ghcr.io/slukedev/quark:edge\n`, "proxy")).toBeNull();
+  });
+
+  it("keeps a network already declared as external", () => {
+    const out = attachToProxy(`${before}networks:\n  proxy:\n    external: true\n`, "proxy")!;
+    expect(out.text.match(/proxy:/g)).toHaveLength(1);
+  });
+});
+
+describe("quark.toml's trusted proxies", () => {
+  it("adds an [http] section when there is none, leaving the rest alone", () => {
+    const text = '# my server\n[server]\ndomain = "chat.example.com"\n';
+    const out = withTrustedProxies(text, ["172.30.0.2"])!;
+    expect(out).toBe('# my server\n[server]\ndomain = "chat.example.com"\n\n[http]\ntrusted_proxies = ["172.30.0.2"]\n');
+    expect(trustedProxiesIn(out)).toEqual(["172.30.0.2"]);
+    expect(trustedProxiesIn(text)).toBeNull();
+  });
+
+  it("adds the key under an existing [http], not under a table that only starts with http", () => {
+    const text = '[http.tls]\ncert = "x"\n\n[http]\nport = 5280\n\n[muc]\non = true\n';
+    const out = withTrustedProxies(text, ["172.30.0.2", "fd00::2"])!;
+    expect(out).toBe('[http.tls]\ncert = "x"\n\n[http]\ntrusted_proxies = ["172.30.0.2", "fd00::2"]\nport = 5280\n\n[muc]\non = true\n');
+  });
+
+  it("replaces the value in place, over several lines and with a trailing comment", () => {
+    const text = '[http]\ntrusted_proxies = [\n  "172.19.0.1", # the gateway\n  "10.0.0.0/8",\n] # set by hand\nport = 5280\n';
+    expect(trustedProxiesIn(text)).toEqual(["172.19.0.1", "10.0.0.0/8"]);
+    expect(withTrustedProxies(text, ["172.30.0.2"])).toBe('[http]\ntrusted_proxies = ["172.30.0.2"] # set by hand\nport = 5280\n');
+  });
+
+  it("follows dotted keys at the top, and gives up on an inline table", () => {
+    expect(withTrustedProxies('http.port = 5280\n[server]\nx = 1\n', ["172.30.0.2"])).toBe('http.port = 5280\nhttp.trusted_proxies = ["172.30.0.2"]\n[server]\nx = 1\n');
+    expect(withTrustedProxies('http.trusted_proxies = ["127.0.0.1"]\n', ["172.30.0.2"])).toBe('http.trusted_proxies = ["172.30.0.2"]\n');
+    expect(withTrustedProxies("http = { port = 5280 }\n", ["172.30.0.2"])).toBeNull();
+  });
+
+  it("isn't fooled by brackets or the key name inside strings", () => {
+    const text = '[server]\nmotd = "set trusted_proxies = [x] in [http]"\n[http]\ntrusted_proxies = ["a]b"]\n';
+    expect(trustedProxiesIn(text)).toEqual(["a]b"]);
+    expect(withTrustedProxies(text, ["172.30.0.2"])).toBe('[server]\nmotd = "set trusted_proxies = [x] in [http]"\n[http]\ntrusted_proxies = ["172.30.0.2"]\n');
+  });
+
+  it("compares lists without caring about order", () => {
+    expect(sameList(["b", "a"], ["a", "b"])).toBe(true);
+    expect(sameList(null, ["a"])).toBe(false);
+    expect(sameList(["a"], ["a", "b"])).toBe(false);
+  });
+});
+
+describe("Caddy's network", () => {
+  it("prefers the network named proxy and never hands out the gateway", () => {
+    expect(
+      pickCaddyNetwork({
+        bridge: { IPAddress: "172.17.0.5", Gateway: "172.17.0.1" },
+        aaa: { IPAddress: "172.18.0.4", Gateway: "172.18.0.1" },
+        proxy: { IPAddress: "172.30.0.2", GlobalIPv6Address: "fd00:30::2", Gateway: "172.30.0.1" },
+      }),
+    ).toEqual({ network: "proxy", addresses: ["172.30.0.2", "fd00:30::2"] });
+  });
+
+  it("falls back to another network of its own, and to none when Caddy only has Docker's", () => {
+    expect(pickCaddyNetwork({ bridge: { IPAddress: "172.17.0.5" }, web: { IPAddress: "172.21.0.3" } })).toEqual({ network: "web", addresses: ["172.21.0.3"] });
+    expect(pickCaddyNetwork({ bridge: { IPAddress: "172.17.0.5" }, host: {} })).toBeNull();
+    expect(pickCaddyNetwork({ proxy: { IPAddress: "", Gateway: "172.30.0.1" } })).toBeNull();
+    expect(pickCaddyNetwork({ proxy: { IPAddress: "172.30.0.1", Gateway: "172.30.0.1" } })).toBeNull();
+    expect(pickCaddyNetwork(null)).toBeNull();
+  });
+
+  it("knows whether a container joined it", () => {
+    expect(onNetwork({ quark_default: {}, proxy: {} }, "proxy")).toBe(true);
+    expect(onNetwork({ quark_default: {} }, "proxy")).toBe(false);
+    expect(onNetwork(null, "proxy")).toBe(false);
   });
 });

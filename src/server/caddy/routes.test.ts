@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { cleanConfig, publicPorts, renderCaddyfile, routeUrl, type RoutesConfig } from "./routes";
+import { appLinks, cleanConfig, publicPorts, renderCaddyfile, routeUrl, type RoutesConfig } from "./routes";
 
 const base: RoutesConfig = {
   base_domain: "example.test",
@@ -356,5 +356,44 @@ describe("Gluon on the main address", () => {
     const sub = { id: "s", type: "subdomain", name: "Photos", enabled: true, host: "photos.example.test", backend: photos.backend };
     expect(cleanConfig({ routes: [redirect, sub, { ...photos, enabled: false }] }, onBase).routes).toHaveLength(3);
     expect(cleanConfig({ routes: [photos] }, base).routes).toHaveLength(1);
+  });
+});
+
+describe("a chat server on Caddy's network", () => {
+  const onNet = { s2s_port: 5369, http_port: 5280, http_host: "quark-quark-1", tls_port: 5323, cert_sync: { container: "quark-quark-1", dir: "/etc/quark/certs" } };
+
+  test("proxies the web side to the container by name, not a host port", () => {
+    const cfg = cleanConfig({ routes: [chat(onNet, { backend: { host: "host.docker.internal", port: 5322, tls: false } })] }, base);
+    const site = block(renderCaddyfile(cfg), "chat.example.test");
+    expect(site).toContain("reverse_proxy quark-quark-1:5280");
+    expect(site).not.toContain("host.docker.internal:5280");
+    expect(renderCaddyfile(cfg)).toContain("# Chat apps connect straight to port 5322 and other servers to 5369, not through Caddy.");
+  });
+
+  test("keeps the container and TLS port through a save, and publishes no host port for the web side", () => {
+    const cfg = cleanConfig({ routes: [chat(onNet, { backend: { host: "host.docker.internal", port: 5322, tls: false } })] }, base);
+    const r = cfg.routes[0]!;
+    expect(r.type === "subdomain" && r.xmpp).toMatchObject({ http_host: "quark-quark-1", http_port: 5280, tls_port: 5323 });
+    expect([...publicPorts(cfg).keys()]).not.toContain(5280);
+    expect(appLinks(cfg.routes)).toEqual([]);
+  });
+
+  test("the container's own 5280 can match a port the host uses for something else", () => {
+    const cfg = cleanConfig({ routes: [chat(onNet, { backend: { host: "host.docker.internal", port: 5280, tls: false } })] }, base);
+    expect(cfg.routes[0]!.type === "subdomain" && cfg.routes[0]!.xmpp?.http_host).toBe("quark-quark-1");
+  });
+
+  test("refuses names that would break out of the Caddyfile, and a container with no port", () => {
+    for (const bad of ["quark 1", "quark\n}", "{env.X}", "-quark", "a".repeat(64)]) {
+      expect(() => cleanConfig({ routes: [chat({ ...onNet, http_host: bad })] }, base)).toThrow("That isn't a container name Caddy can reach.");
+    }
+    expect(() => cleanConfig({ routes: [chat({ ...onNet, http_port: null })] }, base)).toThrow(/web side listens/);
+    expect(() => cleanConfig({ routes: [chat({ ...onNet, tls_port: 5222 })] }, base)).toThrow(/TLS port/);
+  });
+
+  test("an address without http_host still goes to the published port", () => {
+    const cfg = cleanConfig({ routes: [chat({ s2s_port: 5269, http_port: 5380, cert_sync: null })] }, base);
+    expect(block(renderCaddyfile(cfg), "chat.example.test")).toContain("reverse_proxy host.docker.internal:5380");
+    expect([...publicPorts(cfg).keys()]).toContain(5380);
   });
 });
