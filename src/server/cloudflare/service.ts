@@ -6,7 +6,7 @@ import { publish } from "../events";
 import { getSetting, setSetting, type SettingValue } from "../settings";
 import { ddnsStatus, dockerUp } from "../network/ddns";
 import { gameAddresses } from "../games/service";
-import { tryReadConfig, type RoutesConfig } from "../caddy/routes";
+import { tryReadConfig } from "../caddy/routes";
 import { lookupPublicIpv4 } from "../network/probes";
 import { hostGlobalIpv6, invalidateStatus } from "../network/status";
 import type { User } from "../auth/users";
@@ -14,9 +14,12 @@ import type { CloudflareStatus, CloudflareZoneT, DnsRecordFull, DnsRecordInput, 
 import { edgeCovered } from "@/lib/cloudflare-types";
 import { Cloudflare, CloudflareError } from "./api";
 import { ddnsNamesOf, handoff } from "./handoff";
-import { inZone, MARK, plan, type ExistingRecord, type PlanInput, type PlanRoute } from "./plan";
+import { inZone, MARK, plan, planRoutes, type ExistingRecord, type PlanInput } from "./plan";
 import { RecordError, toBody } from "./records";
 import { planSrv, routeSrvWants } from "./srv-plan";
+import { listApps } from "../docker/apps";
+import { chatPortNeeds } from "../chat/port-needs";
+import { chatSeen } from "../chat/seen";
 
 /**
  * While an older cloudflare-ddns still runs, Gluon leaves the names it writes alone: two updaters on
@@ -66,9 +69,6 @@ function needConnection(): Conn {
   return c;
 }
 
-function routesFor(cfg: RoutesConfig): PlanRoute[] {
-  return cfg.routes.flatMap((r) => (r.type === "subdomain" ? [{ host: r.host, name: r.name, enabled: r.enabled !== false, web: !r.xmpp && !r.voice, direct: !!r.direct }] : []));
-}
 
 /** The base domain's zone first, then the rest by name. */
 const sortZones = (zones: CloudflareZoneT[], main: CloudflareZoneT) => [main, ...zones.filter((z) => z.id !== main.id).sort((a, b) => a.name.localeCompare(b.name))].slice(0, 500);
@@ -284,9 +284,10 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
     } catch {
       /* keep the saved list; the record calls below say what's wrong */
     }
-    const [ipv4, games, ddns] = await Promise.all([lookupPublicIpv4(4 * 60_000), gameAddresses(), ddnsStatus(true).catch(() => null)]);
+    const [ipv4, games, ddns, apps] = await Promise.all([lookupPublicIpv4(4 * 60_000), gameAddresses(), ddnsStatus(true).catch(() => null), listApps().catch(() => null)]);
     const ipv6 = c.ipv6 ? (hostGlobalIpv6()[0] ?? null) : null;
-    const routes = routesFor(cfg);
+    const chat = chatPortNeeds({ routes: cfg.routes, apps, seen: chatSeen });
+    const routes = planRoutes(cfg.routes, chat.turnHosts);
     const chatSrv = routeSrvWants(cfg.routes);
     const srv: NonNullable<CloudflareStatus["sync"]["srv"]> = [];
     // Names a running cloudflare-ddns still writes. If Docker doesn't answer, it may well still be
@@ -311,7 +312,7 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
       const mine = routes.filter((r) => owns(r.host));
       const myGames = (games ?? []).filter((x) => owns(x.host));
       const myKept = c.kept.filter((k) => owns(k.name.replace(/^\*\./, "")));
-      const input: PlanInput = { zone: z.name, baseDomain: owns(cfg.base_domain) ? cfg.base_domain : "", routes: mine, ipv4, ipv6, proxy: c.proxied, games: myGames, kept: myKept, defer, partial: games === null };
+      const input: PlanInput = { zone: z.name, baseDomain: owns(cfg.base_domain) ? cfg.base_domain : "", routes: mine, ipv4, ipv6, proxy: c.proxied, games: myGames, kept: myKept, defer, partial: games === null || !chat.sure };
       const mySrv = chatSrv.filter((w) => owns(w.name.replace(/^_[^.]+\._tcp\./, "")));
       const wantsHere = !!input.baseDomain || mine.some((r) => r.enabled) || myGames.length > 0 || myKept.length > 0 || mySrv.length > 0;
       // Only domains with addresses in them, or where Gluon left records it may need to remove.
@@ -514,4 +515,10 @@ export function srvSyncState(): { connected: boolean; zones: CloudflareZoneT[]; 
   const c = connection();
   const last = st().last;
   return { connected: !!c, zones: c ? zonesOf(c) : [], at: last?.at ?? null, srv: last?.srv ?? null };
+}
+
+/** For the chat checks: which domains Gluon writes, and its last pass over their address records. */
+export function addressSyncState(): { connected: boolean; zones: CloudflareZoneT[]; names: ManagedName[] | null } {
+  const c = connection();
+  return { connected: !!c, zones: c ? zonesOf(c) : [], names: st().last?.names ?? null };
 }

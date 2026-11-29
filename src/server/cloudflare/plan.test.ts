@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MARK, plan, wanted, type ExistingRecord, type PlanInput, type PlanRoute } from "./plan";
+import { MARK, plan, planRoutes, wanted, type ExistingRecord, type PlanInput, type PlanRoute } from "./plan";
 import { planSrv, routeSrvWants } from "./srv-plan";
 
 const route = (host: string, extra: Partial<PlanRoute> = {}): PlanRoute => ({ host, name: host.split(".")[0]!, enabled: true, web: true, direct: false, ...extra });
@@ -259,5 +259,42 @@ describe("chat SRV records", () => {
     const p = planSrv(routeSrvWants([{ ...chatRoute({ c2s: 5322, s2s: null }), host: "chat.bücher.example" }]), [srv("_xmpp-client._tcp.chat.xn--bcher-kva.example", 5322, MARK, "chat.xn--bcher-kva.example")]);
     expect(p.actions).toEqual([]);
     expect(p.names[0]!.state).toBe("ok");
+  });
+});
+
+describe("chat names and the call relay", () => {
+  const routes = planRoutes(
+    [
+      { type: "subdomain", host: "talk.example.com", name: "Chat", xmpp: {} },
+      { type: "subdomain", host: "photos.example.com", name: "Photos" },
+      { type: "redirect", name: "Short" },
+    ],
+    [{ host: "turn.example.com" }, { host: "talk.example.com" }],
+  );
+
+  it("gives the chat domain and the relay's own name DNS-only records, even with web names proxied", () => {
+    expect(routes.map((r) => [r.host, r.web])).toEqual([
+      ["talk.example.com", false],
+      ["photos.example.com", true],
+      ["turn.example.com", false],
+    ]);
+    const { wants } = wanted(input({ routes }));
+    expect(Object.fromEntries(wants.map((w) => [w.name, w.records]))).toMatchObject({ "talk.example.com": [A(false)], "turn.example.com": [A(false)], "*.example.com": [A(true)] });
+  });
+
+  it("turns its own proxied chat record DNS-only, but leaves someone else's proxied one as a conflict until it's handed over", () => {
+    const mine = plan(input({ routes }), [rec("talk.example.com", "A", "203.0.113.7", true)]);
+    expect(mine.names.find((x) => x.name === "talk.example.com")!.actions).toEqual([{ op: "update", name: "talk.example.com", id: expect.any(String), record: A(false) }]);
+    const theirs = [rec("talk.example.com", "A", "203.0.113.7", true, null)];
+    const p = plan(input({ routes }), theirs);
+    expect(p.names.find((x) => x.name === "talk.example.com")).toMatchObject({ state: "conflict", have: [A(true)], actions: [] });
+    expect(plan(input({ routes }), theirs, ["talk.example.com"]).names.find((x) => x.name === "talk.example.com")!.actions).toEqual([{ op: "update", name: "talk.example.com", id: theirs[0]!.id, record: A(false) }]);
+  });
+
+  it("keeps the relay's record while the chat servers' settings aren't known", () => {
+    const left = [rec("turn.example.com", "A", "203.0.113.7", false)];
+    const deletes = (p: ReturnType<typeof plan>) => p.actions.filter((a) => a.op === "delete").map((a) => a.name);
+    expect(deletes(plan(input({ routes: planRoutes([]), partial: true }), left))).toEqual([]);
+    expect(deletes(plan(input({ routes: planRoutes([]) }), left))).toEqual(["turn.example.com"]);
   });
 });

@@ -333,7 +333,7 @@ export async function overview(opts: { waitMs?: number; watch?: boolean } = {}):
 }
 
 /** Cheap, from memory, and it keeps the slow reads ticking over. */
-export async function glance(): Promise<RouterGlance | null> {
+export async function glance(opts: { admin?: boolean } = {}): Promise<RouterGlance | null> {
   const here = await whereAmI();
   const s = st();
   s.glancedAt = now();
@@ -348,7 +348,13 @@ export async function glance(): Promise<RouterGlance | null> {
     now: current(series, now()),
     bootAt: s.sys?.bootAt ?? null,
     readAt: s.readAt.broadband ?? null,
+    ...(opts.admin ? { access: accessOf(here.gateway) } : {}),
   };
+}
+
+function accessOf(gateway: string): NonNullable<RouterGlance["access"]> {
+  const a = access(gateway);
+  return { connected: !!a, codeRejected: !!a && codeOnHold(a) };
 }
 
 /**
@@ -359,6 +365,12 @@ export function routerSays(): { model: string | null; broadband: boolean | null;
   const s = st();
   if (s.identity?.kind !== "bgw" || !s.broadband || !s.readAt.broadband) return null;
   return { model: s.sys?.model ?? s.identity.model, broadband: s.broadband.up, source: s.broadband.source, bootAt: s.sys?.bootAt ?? null, readAt: s.readAt.broadband };
+}
+
+/** Whatever the monitor last learnt, however old: a BGW stays a BGW, and the monitor asks again every few hours. */
+export function seenIdentity(gateway: string): Identity | null {
+  const s = st();
+  return s.gateway === gateway ? s.identity : null;
 }
 
 /** The monitor's recent answer to "what router is this?", so other reads needn't ask the router again. */

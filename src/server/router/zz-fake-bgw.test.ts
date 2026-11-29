@@ -14,12 +14,21 @@ const CODE = "7#9&k2!x?Q";
 const MAC = "14:b3:1f:76:a7:5f";
 const NAME = os.hostname().split(".")[0]!;
 let port = 0;
-let routes: { type: string; host: string; backend: { port: number }; xmpp?: { s2s_port: number } }[] = [{ type: "subdomain", host: "chat.example.com", backend: { port: 5222 }, xmpp: { s2s_port: 5269 } }];
+type Route = { type: string; host: string; app?: string; backend: { port: number }; xmpp?: { s2s_port: number | null; tls_port?: number } };
+let routes: Route[] = [{ type: "subdomain", host: "chat.example.com", app: "prosody", backend: { port: 5222 }, xmpp: { s2s_port: 5269 } }];
 
 vi.mock("../diagnostics/checkup/probes", () => ({ defaultGateways: async () => [{ family: 4, gateway: `127.0.0.1:${port}`, dev: "eth0" }] }));
 vi.mock("../diagnostics/interfaces", () => ({ ipAddr: async () => [{ ifname: "eth0", address: MAC.toUpperCase(), addr_info: [{ family: "inet", local: "192.168.1.230" }] }] }));
-let apps: unknown[] = [{ containers: [{ image: "coturn/coturn:4.6", ports: [] }] }];
+type Mapping = { host: number; container: number; proto: "tcp" | "udp" };
+const PROSODY_APPS = () => [
+  { id: "prosody", containers: [{ image: "prosodyim/prosody:13.0", state: "running", ports: [] as Mapping[] }] },
+  { id: "call-relay", containers: [{ image: "coturn/coturn:4.6", state: "running", ports: [] as Mapping[] }] },
+];
+let apps: { id: string; containers: { image: string; state: string; ports: Mapping[] }[] }[] = PROSODY_APPS();
 vi.mock("../docker/apps", () => ({ listApps: async () => apps }));
+/** What each chat server last said about its domains (the chat page's snapshots). */
+const seen = new Map<string, Map<string, { federation: boolean; calls: boolean; relayHost: string }>>([["prosody", new Map([["chat.example.com", { federation: true, calls: true, relayHost: "chat.example.com" }]])]]);
+vi.mock("../chat/seen", () => ({ chatSeen: (id: string) => seen.get(id) }));
 vi.mock("../games/needs", () => ({ gamePortNeeds: async () => [] }));
 vi.mock("../audit", () => ({ audit: () => {}, systemEvent: () => {} }));
 vi.mock("../caddy/routes", async (orig) => ({ ...(await orig<typeof import("../caddy/routes")>()), tryReadConfig: () => ({ routes }) }));
@@ -180,13 +189,13 @@ describe("against a BGW that behaves like the real one", () => {
     await expect(svc.connectRouter(user, where, "wrong-code")).rejects.toThrow(/didn't accept/);
     const st = await svc.connectRouter(user, where, CODE);
     expect(st.connected).toBe(true);
-    expect(st.needs.find((n) => n.need.key === "chat-s2s")!.status).toBe("forwarded");
+    expect(st.needs.find((n) => n.need.key === "chat-s2s:chat.example.com")!.status).toBe("forwarded");
 
     const r = await svc.fixForwarding(user, where, null);
     expect(r.status.needs.every((n) => n.status === "forwarded")).toBe(true);
     expect(services.map((s) => s.name)).toEqual(expect.arrayContaining(["Call relay", "Call media"]));
     expect((await svc.fixForwarding(user, where, null)).done).toEqual([]);
-    await expect(svc.removeForwarding(user, where, { key: "chat-s2s" })).rejects.toThrow(/only removes/);
+    await expect(svc.removeForwarding(user, where, { key: "chat-s2s:chat.example.com" })).rejects.toThrow(/only removes/);
   }, 30_000);
 
   it("lists a service Gluon made that nothing needs any more, and removes it with its forward", async () => {
@@ -236,8 +245,9 @@ describe("against a BGW that behaves like the real one", () => {
     client.signOut(gw);
     let release!: () => void;
     const blocker = client.withRouter(gw, null, () => new Promise<void>((r) => (release = r)));
-    routes = [{ type: "subdomain", host: "chat.example.com", backend: { port: 5222 }, xmpp: { s2s_port: 5269 } }];
-    const job = svc.fixForwarding(user, where, ["chat-s2s"]);
+    routes = [{ type: "subdomain", host: "chat.example.com", app: "prosody", backend: { port: 5222 }, xmpp: { s2s_port: 5269 } }];
+    apps = PROSODY_APPS();
+    const job = svc.fixForwarding(user, where, ["chat-s2s:chat.example.com"]);
     await new Promise((r) => setTimeout(r, 50));
     acc.remember(gw, "HUMAX BGW320-500", CODE, "luke");
     release();
@@ -317,5 +327,163 @@ describe("against a BGW that behaves like the real one", () => {
     expect(svc.forgetRouter(user, where)).toEqual({ forgotten: [`127.0.0.1:${port}`] });
     expect(acc.access(`127.0.0.1:${port}`)).toBeNull();
     expect(requests.length).toBe(before);
+  });
+});
+
+describe("a chat server's ports on a BGW Gluon manages", () => {
+  const gw = () => `127.0.0.1:${port}`;
+  const QUARK = "quark";
+  const quark = (p: { c2s: number; turn: number; relay: [number, number] }) => [
+    {
+      id: QUARK,
+      containers: [
+        {
+          image: "ghcr.io/slukedev/quark:0.1",
+          state: "running",
+          ports: [
+            { host: p.c2s, container: 5222, proto: "tcp" as const },
+            { host: p.c2s + 1, container: 5223, proto: "tcp" as const },
+            { host: p.c2s + 47, container: 5269, proto: "tcp" as const },
+            { host: p.turn, container: p.turn, proto: "udp" as const },
+            { host: p.turn, container: p.turn, proto: "tcp" as const },
+            { host: p.relay[0], container: p.relay[0], proto: "udp" as const },
+            { host: p.relay[1], container: p.relay[1], proto: "udp" as const },
+          ],
+        },
+      ],
+    },
+  ];
+  const fresh = () => ((globalThis as { __gluonForwarding?: { snap: unknown } }).__gluonForwarding!.snap = null);
+  const changes = () => posts.filter((p) => !p.startsWith("login")).length;
+  const byKey = async () => {
+    const svc = await import("./service");
+    const v = await svc.chatForwarding(QUARK);
+    return Object.fromEntries(v.needs.map((n) => [n.need.key.split(":")[0], [`${n.need.protocol} ${n.need.min}-${n.need.max}`, n.status, n.device]]));
+  };
+
+  beforeAll(async () => {
+    const svc = await import("./service");
+    await svc.connectRouter(user, where, CODE);
+    services.splice(0, services.length, { name: "XMPP Client", min: 5222, max: 5222, base: 5222, proto: "tcp" });
+    forwards.splice(0, forwards.length, { service: "XMPP Client", device: NAME });
+    routes = [{ type: "subdomain", host: "talk.example.com", app: QUARK, backend: { port: 5222 }, xmpp: { s2s_port: 5269, tls_port: 5223 } }];
+    apps = quark({ c2s: 5322, turn: 3479, relay: [49210, 49250] });
+    seen.set(QUARK, new Map([["talk.example.com", { federation: true, calls: true, relayHost: "talk.example.com" }]]));
+    fresh();
+    await svc.routerStatus();
+  }, 30_000);
+
+  it("needs the ports a moved Quark really publishes, its relay port and its relay range", async () => {
+    expect(await byKey()).toEqual({
+      "chat-c2s": ["tcp 5322-5322", "missing", null],
+      "chat-tls": ["tcp 5323-5323", "missing", null],
+      "chat-s2s": ["tcp 5369-5369", "missing", null],
+      "calls-turn": ["both 3479-3479", "missing", null],
+      "calls-media": ["udp 49210-49250", "missing", null],
+    });
+    const svc = await import("./service");
+    const v = await svc.chatForwarding(QUARK);
+    expect(v.router).toMatchObject({ managed: true, model: "HUMAX BGW320-500", codeRejected: false });
+  });
+
+  it("forwards the missing ones through the router service, and only them", async () => {
+    const svc = await import("./service");
+    const { done, ports } = await svc.forwardChat(user, where, QUARK);
+    expect(done).toHaveLength(10);
+    expect(ports.needs.every((n) => n.status === "forwarded" && n.ours)).toBe(true);
+    expect(services.find((s) => s.name === "Call media")).toMatchObject({ min: 49210, max: 49250, base: 49210, proto: "udp" });
+    expect(services.find((s) => s.name === "Call relay")).toMatchObject({ min: 3479, proto: "both" });
+    expect(forwards.find((f) => f.service === "XMPP Client")!.device).toBe(NAME);
+  }, 30_000);
+
+  it("follows a port that moves in the background, and leaves the person's own forwards alone", async () => {
+    const svc = await import("./service");
+    apps = quark({ c2s: 5422, turn: 3479, relay: [49210, 49250] });
+    fresh();
+    const st = await svc.syncChatForwards();
+    expect(st!.needs.filter((n) => n.status !== "forwarded")).toEqual([]);
+    expect(services.filter((s) => s.name.startsWith("Chat sign-in")).map((s) => s.min)).toEqual([5422]);
+    expect(services.find((s) => s.name === "XMPP Client")).toBeTruthy();
+    expect(forwards.find((f) => f.service === "XMPP Client")!.device).toBe(NAME);
+  }, 30_000);
+
+  it("stops forwarding federation once it's turned off", async () => {
+    const svc = await import("./service");
+    seen.set(QUARK, new Map([["talk.example.com", { federation: false, calls: true, relayHost: "talk.example.com" }]]));
+    await svc.syncChatForwards();
+    expect(services.some((s) => s.name === "Chat federation") || forwards.some((f) => f.service === "Chat federation")).toBe(false);
+    expect(Object.keys(await byKey())).not.toContain("chat-s2s");
+  }, 30_000);
+
+  it("says a port goes to another device, and leaves that forward where it is", async () => {
+    const svc = await import("./service");
+    forwards.find((f) => f.service === "Chat over TLS")!.device = "Watch";
+    fresh();
+    await svc.routerStatus();
+    expect((await byKey())["chat-tls"]).toEqual(["tcp 5423-5423", "elsewhere", "Watch"]);
+    const sent = changes();
+    await svc.syncChatForwards();
+    expect(changes()).toBe(sent);
+    expect(forwards.find((f) => f.service === "Chat over TLS")!.device).toBe("Watch");
+  }, 30_000);
+
+  it("won't forward a moved relay range onto ports the router already sends to another device", async () => {
+    const svc = await import("./service");
+    services.push({ name: "Cams", min: 49250, max: 49270, base: 49250, proto: "udp" });
+    forwards.push({ service: "Cams", device: "Watch" });
+    apps = quark({ c2s: 5422, turn: 3479, relay: [49260, 49300] });
+    fresh();
+    const st = await svc.syncChatForwards();
+    // Gluon's old range went; the new one stays missing rather than clash with Cams.
+    expect(services.some((s) => s.name === "Call media")).toBe(false);
+    expect(st!.needs.find((n) => n.need.key.startsWith("calls-media"))!.status).toBe("missing");
+    await expect(svc.forwardChat(user, where, QUARK)).rejects.toThrow(/already goes to Watch through "Cams"/);
+    expect(forwards.find((f) => f.service === "Cams")!.device).toBe("Watch");
+  }, 30_000);
+
+  it("changes nothing while a chat server's settings aren't known", async () => {
+    const svc = await import("./service");
+    const before = seen.get(QUARK)!;
+    seen.delete(QUARK);
+    // Its port moved too, so a pass that knew the needs would change things.
+    apps = quark({ c2s: 5522, turn: 3479, relay: [49260, 49300] });
+    fresh();
+    const sent = changes();
+    try {
+      await svc.syncChatForwards();
+      expect(changes()).toBe(sent);
+    } finally {
+      seen.set(QUARK, before);
+    }
+  }, 30_000);
+
+  it("removes Gluon's own chat forwards once the chat server is uninstalled, and nothing else", async () => {
+    const svc = await import("./service");
+    const acc = await import("./access");
+    apps = [];
+    fresh();
+    await svc.syncChatForwards();
+    expect(services.map((s) => s.name).sort()).toEqual(["Cams", "Chat over TLS", "XMPP Client"]);
+    // Still goes to Watch: Gluon made it, but where it goes now is the person's call.
+    expect(forwards.map((f) => `${f.service} ${f.device}`).sort()).toEqual(["Cams Watch", "Chat over TLS Watch", "XMPP Client " + NAME]);
+    expect(acc.access(gw())!.created).toEqual(["Chat over TLS"]);
+  }, 30_000);
+
+  it("lists the ports with no router state when the router isn't one Gluon manages", async () => {
+    const svc = await import("./service");
+    apps = quark({ c2s: 5422, turn: 3479, relay: [49260, 49300] });
+    const mon = (globalThis as { __gluonRouterMonitor?: { identity: unknown } }).__gluonRouterMonitor!;
+    const was = mon.identity;
+    mon.identity = { kind: "other", name: "Netgear" };
+    try {
+      const v = await svc.chatForwarding(QUARK);
+      expect(v.router.managed).toBe(false);
+      expect(v.needs.map((n) => n.status)).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+      expect(await svc.syncChatForwards()).toBeNull();
+    } finally {
+      mon.identity = was;
+    }
+    svc.forgetRouter(user, where);
+    expect((await svc.chatForwarding(QUARK)).router.managed).toBe(false);
   });
 });

@@ -21,6 +21,7 @@ export interface RemedyContext {
   user: User;
   params: Record<string, unknown>;
   findingId: string | null;
+  where: { ip: string; zone: string };
 }
 
 interface RemedyHandler {
@@ -52,7 +53,7 @@ export async function runRemedy(user: User, action: string, params: Record<strin
   if (!h) throw notFound("That fix");
   const finding = findingId ? getFinding(findingId) : null;
   try {
-    const r = await h.run({ user, params, findingId });
+    const r = await h.run({ user, params, findingId, where });
     audit(user, { action: `remedy.${action}`, target: finding?.subject ?? null, summary: r?.message ?? `Fixed: ${finding?.title ?? action}`, detail: params }, where);
     // Re-run checks soon so the finding clears on its own if the fix worked.
     setTimeout(() => void runAllChecks(), 1500);

@@ -90,7 +90,8 @@ function cloudflareHas(cf: Awaited<ReturnType<SrvDeps["cloudflare"]>>, wants: Sr
 
 export async function checkChatDns(deps: SrvDeps, opts: { fresh?: string[] } = {}): Promise<DomainDns[]> {
   const apps = await deps.apps().catch(() => [] as AppSummary[]);
-  await followPublishedPorts(deps, apps).catch(() => 0);
+  const moved = await followPublishedPorts(deps, apps).catch(() => 0);
+  if (moved) void import("./router-check").then((m) => m.scheduleChatRouter()).catch(() => undefined);
   const cf = await deps.cloudflare().catch(() => ({ connected: false, zones: [], srv: null }));
   const out: DomainDns[] = [];
   const open = new Set<string>();

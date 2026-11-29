@@ -19,6 +19,23 @@ export interface PlanRoute {
   direct: boolean;
 }
 
+interface RouteLike {
+  type: string;
+  host?: string;
+  name: string;
+  enabled?: boolean;
+  xmpp?: unknown;
+  voice?: unknown;
+  direct?: boolean;
+}
+
+/** Chat and voice can't go through Cloudflare's proxy, and nor can a chat server's call relay at a name of its own. */
+export function planRoutes(routes: RouteLike[], turnHosts: { host: string }[] = []): PlanRoute[] {
+  const out = routes.flatMap((r) => (r.type === "subdomain" && r.host ? [{ host: r.host, name: r.name, enabled: r.enabled !== false, web: !r.xmpp && !r.voice, direct: !!r.direct }] : []));
+  const has = (h: string) => out.some((r) => norm(r.host) === h);
+  return [...out, ...turnHosts.filter((t) => !has(t.host)).map((t) => ({ host: t.host, name: "Call relay", enabled: true, web: false, direct: true }))];
+}
+
 /** A game address: never proxied, since Cloudflare's proxy only carries web traffic. */
 export interface PlanGame {
   host: string;

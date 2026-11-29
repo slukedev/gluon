@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { deviceOption, forwardForm, formPayload, ownForm, parsePage, protocolOption, readForwards, readServices, restartButton, serviceForm, serviceOption } from "./bgw-pages";
-import { assess, conflicts, covers, isServer, leftovers, planFixes, serviceName, serviceNames, type PortNeed } from "./plan";
+import { assess, conflicts, covers, isServer, leftovers, planFixes, serviceName, serviceNames, syncPlan, type PortNeed } from "./plan";
+import { chatLabelOf } from "../chat/port-needs";
 
 // services, apphosting, restart and reset need the access code, so they're rebuilt from public
 // captures of BGW320 firmware 6.35 inside the real page chrome; login pages are the real ones.
@@ -200,3 +201,33 @@ describe("what's forwarded and what's missing", () => {
   });
 });
 
+
+describe("keeping Gluon's chat forwards in step", () => {
+  const svc = (name: string, min: number, max = min, protocol: PortNeed["protocol"] = "tcp") => ({ name, min, max, hostPort: min, protocol, remove: null });
+  const fwd = (service: string, device = "homeserver") => ({ service, device, ports: [], remove: null });
+  const c2s = (port: number, domain = "chat.example.com") => need(`chat-c2s:${domain}`, port, port, "tcp", port, "Chat sign-in");
+  const run = (needs: PortNeed[], services: ReturnType<typeof svc>[], forwards: ReturnType<typeof fwd>[], created: string[], sure = true) =>
+    syncPlan(assess(needs, services, forwards, server), new Set(needs.filter((n) => n.key.startsWith("chat") || n.key.startsWith("calls")).map((n) => n.key)), chatLabelOf, created, services, forwards, server, sure);
+
+  it("swaps a moved port's forward for the new one, and leaves a port it never forwarded to the person", () => {
+    const services = [svc("Chat sign-in", 5222), svc("XMPP Server", 5269)];
+    const plan = run([c2s(5322), need("chat-s2s:chat.example.com", 5369, 5369, "tcp", 5369, "Chat federation")], services, [fwd("Chat sign-in"), fwd("XMPP Server")], ["Chat sign-in"]);
+    expect(plan).toEqual({ remove: ["Chat sign-in"], add: ["chat-c2s:chat.example.com"] });
+  });
+
+  it("removes what nothing needs any more, but never a service it didn't make or one now going elsewhere", () => {
+    const services = [svc("Chat sign-in", 5222), svc("Call media", 49160, 49200, "udp"), svc("Chat federation", 5269), svc("Plex", 32400)];
+    const forwards = [fwd("Chat sign-in"), fwd("Call media", "Watch"), fwd("Chat federation"), fwd("Plex")];
+    expect(run([], services, forwards, ["Chat sign-in", "Call media", "Plex"])).toEqual({ remove: ["Chat sign-in"], add: [] });
+  });
+
+  it("matches numbered names, one new forward for each old one", () => {
+    const services = [svc("Chat sign-in 2", 5322)];
+    const plan = run([c2s(5422, "a.example.com"), c2s(5522, "b.example.com")], services, [fwd("Chat sign-in 2")], ["Chat sign-in 2"]);
+    expect(plan).toEqual({ remove: ["Chat sign-in 2"], add: ["chat-c2s:a.example.com"] });
+  });
+
+  it("changes nothing while a chat server's needs aren't known", () => {
+    expect(run([c2s(5322)], [svc("Chat sign-in", 5222)], [fwd("Chat sign-in")], ["Chat sign-in"], false)).toEqual({ remove: [], add: [] });
+  });
+});

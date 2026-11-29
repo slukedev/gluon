@@ -1,6 +1,6 @@
 import "server-only";
 import { registerCheck } from "../alerts/engine";
-import { raise, resolveMissing, type Remedy } from "../findings";
+import { getFinding, raise, resolveMissing, type Remedy } from "../findings";
 import { coveredByWildcard, tryReadConfig } from "../caddy/routes";
 import { listApps } from "../docker/apps";
 import { getSetting } from "../settings";
@@ -158,7 +158,9 @@ registerCheck("network-status", 120_000, async () => {
     const reach = r.xmpp?.reach ?? r.voice?.reach ?? null;
     if (reach) {
       const key = `reach:${r.id}`;
-      const blocked = reach.state === "blocked" ? reach.ports.filter((p) => p.verdict === "not-forwarded" || p.verdict === "elsewhere") : [];
+      // With a router Gluon reads, the chat server's own finding says exactly which port is missing, with the fix.
+      const routerSays = !!r.xmpp && [r.app?.appId, r.host].some((g) => g && getFinding(`chat.ports:${g}`)?.resolvedAt === null);
+      const blocked = reach.state === "blocked" && !routerSays ? reach.ports.filter((p) => p.verdict === "not-forwarded" || p.verdict === "elsewhere") : [];
       if (blocked.length) failures.set(key, (failures.get(key) ?? 0) + 1);
       else failures.delete(key);
       if (blocked.length && (failures.get(key) ?? 0) >= 2) {

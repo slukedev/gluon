@@ -4,6 +4,8 @@ import { alternatePortNotes, pickPortSet, QUARK_ALT_PORTS, QUARK_PORT_SETS, QUAR
 import { asciiName, compareSrv, srvFixes, srvProblem, srvRecordsOf, srvWants, srvZoneLine, type SrvSeen } from "@/lib/chat-srv";
 import { publishedPorts, srvFinding } from "./srv-verdict";
 import { checkableCompose, installSettings, quarkRecipe } from "./recipe";
+import { chatPortNeeds, type ChatAppLike, type HostSeen } from "./port-needs";
+import { portsFinding, proxyFinding, proxyVia } from "./router-verdict";
 
 const install = { server: "quark" as const, domain: "rustxmpp.example.com", username: "luke", settings: installSettings("rustxmpp.example.com") };
 
@@ -209,5 +211,128 @@ describe("the DNS finding", () => {
   it("reads back only well-formed records from a finding's stored detail", () => {
     expect(srvRecordsOf({ records: [{ name: "x", target: "y", port: 1, priority: 0, weight: 5 }, { name: "x", port: "1" }, null, "nope"] })).toHaveLength(1);
     expect(srvRecordsOf(null)).toEqual([]);
+  });
+});
+
+describe("the ports a chat server needs from the internet", () => {
+  type M = { host: number; container: number; proto: "tcp" | "udp" };
+  const quarkApp = (id: string, p: QuarkPorts, state = "running"): ChatAppLike => ({
+    id,
+    containers: [
+      {
+        image: "ghcr.io/slukedev/quark:0.1",
+        state,
+        ports: [
+          { host: p.c2s, container: 5222, proto: "tcp" },
+          { host: p.tls, container: 5223, proto: "tcp" },
+          { host: p.s2s, container: 5269, proto: "tcp" },
+          { host: p.turn, container: p.turn, proto: "udp" },
+          { host: p.turn, container: p.turn, proto: "tcp" },
+          ...Array.from({ length: p.relayMax - p.relayMin + 1 }, (_, i): M => ({ host: p.relayMin + i, container: p.relayMin + i, proto: "udp" })),
+        ],
+      },
+    ],
+  });
+  const chatRoute = (host: string, app?: string, x: { s2s?: number | null; tls?: number } = {}) => ({ type: "subdomain", host, app, enabled: true, backend: { port: 5222 }, xmpp: { s2s_port: x.s2s === undefined ? 5269 : x.s2s, tls_port: x.tls ?? null } });
+  const said = (o: Partial<HostSeen> = {}) => new Map([["talk.example.com", { federation: true, calls: false, relayHost: "talk.example.com", ...o }]]);
+  const text = (r: ReturnType<typeof chatPortNeeds>) => r.needs.map((n) => `${n.need.key.split(":")[0]} ${n.need.protocol} ${n.need.min}${n.need.max === n.need.min ? "" : `-${n.need.max}`}${n.need.hostPort === n.need.min ? "" : `>${n.need.hostPort}`}`);
+
+  it("uses the ports a moved Quark publishes, public and private the same, as its SRV records say", () => {
+    const r = chatPortNeeds({ routes: [chatRoute("talk.example.com", "q", { tls: 5223 })], apps: [quarkApp("q", QUARK_ALT_PORTS[0]!)], seen: () => said({ calls: true }) });
+    expect(text(r)).toEqual(["chat-c2s tcp 5322", "chat-tls tcp 5323", "chat-s2s tcp 5369", "calls-turn both 3479", "calls-media udp 49210-49250"]);
+    expect(r.sure).toBe(true);
+    expect(r.needs.every((n) => n.need.label.length <= 15)).toBe(true);
+  });
+
+  it("leaves federation and calls out when they're off, even though the ports are published", () => {
+    const r = chatPortNeeds({ routes: [chatRoute("talk.example.com", "q")], apps: [quarkApp("q", QUARK_PORTS)], seen: () => said({ federation: false }) });
+    // Quark always publishes direct TLS, so that stays.
+    expect(text(r)).toEqual(["chat-c2s tcp 5222", "chat-tls tcp 5223"]);
+  });
+
+  it("needs coturn's fixed ports for Prosody's calls, only while coturn is installed", () => {
+    const prosody = { id: "p", containers: [{ image: "prosodyim/prosody:13.0", state: "running", ports: [] }] };
+    const coturn = { id: "relay", containers: [{ image: "coturn/coturn:4.6", state: "running", ports: [] }] };
+    const routes = [chatRoute("talk.example.com", "p", { s2s: null })];
+    expect(text(chatPortNeeds({ routes, apps: [prosody, coturn], seen: () => said({ calls: true }) }))).toEqual(["chat-c2s tcp 5222", "calls-turn both 3478", "calls-media udp 49160-49200"]);
+    expect(text(chatPortNeeds({ routes, apps: [prosody], seen: () => said({ calls: true }) }))).toEqual(["chat-c2s tcp 5222"]);
+  });
+
+  it("needs nothing for an address whose chat server was uninstalled, and is sure of it", () => {
+    const r = chatPortNeeds({ routes: [chatRoute("talk.example.com", "gone")], apps: [], seen: () => undefined });
+    expect([r.needs, r.sure]).toEqual([[], true]);
+  });
+
+  it("isn't sure while Docker or the chat server hasn't answered, and keeps the address's own ports meanwhile", () => {
+    const down = chatPortNeeds({ routes: [chatRoute("talk.example.com", "q")], apps: null, seen: () => said() });
+    expect([text(down), down.sure]).toEqual([["chat-c2s tcp 5222", "chat-s2s tcp 5269"], false]);
+    const quiet = chatPortNeeds({ routes: [chatRoute("talk.example.com", "q")], apps: [quarkApp("q", QUARK_PORTS, "exited")], seen: () => undefined });
+    expect([text(quiet), quiet.sure]).toEqual([["chat-c2s tcp 5222", "chat-tls tcp 5223", "chat-s2s tcp 5269"], false]);
+  });
+
+  it("names the call relay's own host for DNS when it isn't the chat domain", () => {
+    const routes = [chatRoute("talk.example.com", "q")];
+    const apps = [quarkApp("q", QUARK_PORTS)];
+    expect(chatPortNeeds({ routes, apps, seen: () => said({ calls: true, relayHost: "Turn.Example.com" }) }).turnHosts).toEqual([{ host: "turn.example.com", domain: "talk.example.com", appId: "q" }]);
+    expect(chatPortNeeds({ routes, apps, seen: () => said({ calls: true }) }).turnHosts).toEqual([]);
+    expect(chatPortNeeds({ routes, apps, seen: () => said({ relayHost: "turn.example.com" }) }).turnHosts).toEqual([]);
+  });
+
+  it("serves an external chat server's address from its own ports, with no calls", () => {
+    expect(text(chatPortNeeds({ routes: [{ ...chatRoute("talk.example.com"), backend: { port: 15222 } }], apps: [], seen: () => undefined }))).toEqual(["chat-c2s tcp 15222", "chat-s2s tcp 5269"]);
+  });
+});
+
+describe("the chat ports finding", () => {
+  const n = (key: string, min: number, status: "forwarded" | "missing" | "elsewhere", device: string | null = null, protocol: "tcp" | "udp" | "both" = "tcp") => ({ need: { key, label: key, why: "", min, max: min, hostPort: min, protocol }, status, device });
+  const base = { group: "q", appId: "q", domain: "talk.example.com", server: "Quark", model: "BGW320-500" };
+
+  it("is a fault with the one-click fix when sign-in isn't forwarded", () => {
+    const f = portsFinding({ ...base, needs: [n("chat-c2s:talk.example.com", 5322, "missing"), n("calls-turn:q", 3479, "missing", null, "both"), n("chat-s2s:talk.example.com", 5369, "forwarded")] })!;
+    expect([f.severity, f.title, f.remedy]).toEqual(["fault", "Chat apps outside your home can't reach talk.example.com", { action: "chat.ports.fix", label: "Forward 2 ports", params: { app: "q" } }]);
+    expect(f.cause).toBe("Your BGW320-500 doesn't forward TCP 5322 and TCP/UDP 3479. Gluon can forward them to this server.");
+  });
+
+  it("points at the router when a port goes to another device, since moving it is the person's call", () => {
+    const f = portsFinding({ ...base, needs: [n("chat-s2s:talk.example.com", 5369, "elsewhere", "Watch")] })!;
+    expect([f.severity, f.remedy?.href, f.cause]).toEqual(["attention", "/network/router", "TCP 5369 goes to Watch, not this server. Change it under NAT/Gaming on the router if it should come here."]);
+  });
+
+  it("says nothing when every port gets through", () => {
+    expect(portsFinding({ ...base, needs: [n("chat-c2s:talk.example.com", 5222, "forwarded")] })).toBeNull();
+  });
+});
+
+describe("chat names behind Cloudflare's proxy", () => {
+  const A = (proxied: boolean) => ({ type: "A" as const, content: "203.0.113.7", proxied });
+  const named = (state: "ok" | "conflict" | "deferred" | "changed", have: ReturnType<typeof A>[]) => [{ name: "talk.example.com", state, have }];
+
+  it("flags someone else's proxied record in a zone Gluon holds, and offers to make it DNS-only", () => {
+    expect(proxyVia("talk.example.com", { holds: true, names: named("conflict", [A(true)]) }, null)).toBe("conflict");
+    const f = proxyFinding({ name: "talk.example.com", domain: "talk.example.com", relay: false, appId: "q", via: "conflict" });
+    expect([f.severity, f.remedy?.action, f.remedy?.confirm?.title]).toEqual(["fault", "chat.proxy.fix", "Replace the records for talk.example.com?"]);
+  });
+
+  it("takes Gluon's own record as fine: it always writes chat names DNS-only", () => {
+    expect(proxyVia("talk.example.com", { holds: true, names: named("ok", [A(false)]) }, null)).toBeNull();
+    expect(proxyVia("talk.example.com", { holds: true, names: named("changed", [A(true)]) }, null)).toBeNull();
+    expect(proxyVia("talk.example.com", { holds: true, names: named("conflict", [A(false)]) }, null)).toBeNull();
+  });
+
+  it("asks cloudflare-ddns's owner to change it while that still writes the name", () => {
+    expect(proxyVia("talk.example.com", { holds: true, names: named("deferred", [A(true)]) }, null)).toBe("deferred");
+    expect(proxyFinding({ name: "talk.example.com", domain: "talk.example.com", relay: false, appId: null, via: "deferred" }).remedy?.href).toBe("/settings/integrations#cloudflare");
+  });
+
+  it("goes by public DNS for a name Gluon doesn't hold, and waits when neither has answered", () => {
+    expect(proxyVia("talk.example.com", { holds: false, names: null }, true)).toBe("dns");
+    expect(proxyVia("talk.example.com", { holds: false, names: null }, false)).toBeNull();
+    expect(proxyVia("talk.example.com", { holds: false, names: null }, null)).toBe("unknown");
+    expect(proxyVia("talk.example.com", { holds: true, names: null }, true)).toBe("unknown");
+    const relay = proxyFinding({ name: "turn.example.com", domain: "talk.example.com", relay: true, appId: "q", via: "dns", connected: false });
+    expect([relay.severity, relay.cause]).toEqual([
+      "attention",
+      "Calls on talk.example.com use turn.example.com, and Cloudflare's proxy only carries web traffic. Turn off the proxy for turn.example.com in Cloudflare's DNS settings (a grey cloud, DNS only), or connect Cloudflare in Settings, Integrations and Gluon keeps it that way.",
+    ]);
   });
 });

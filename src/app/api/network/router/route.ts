@@ -10,7 +10,7 @@ export const PUT = route(
   async ({ body, user, ip, zone }) => connectRouter(user, { ip, zone }, body.code),
 );
 
-export const POST = route({ auth: "admin", recent: true, body: z.object({ keys: z.array(z.string().max(40)).max(20).nullish() }), burst: { limit: 6, windowMs: 60_000 } }, async ({ body, user, ip, zone }) =>
+export const POST = route({ auth: "admin", recent: true, body: z.object({ keys: z.array(z.string().max(300)).max(40).nullish() }), burst: { limit: 6, windowMs: 60_000 } }, async ({ body, user, ip, zone }) =>
   fixForwarding(user, { ip, zone }, body.keys ?? null),
 );
 
@@ -19,7 +19,7 @@ export const POST = route({ auth: "admin", recent: true, body: z.object({ keys: 
  * up). With neither, forget the access code: answers `{ forgotten }` without asking the router.
  */
 export const DELETE = route(
-  { auth: "admin", recent: true, body: z.object({ key: z.string().max(40).nullish(), service: z.string().trim().min(1).max(64).nullish() }), burst: { limit: 10, windowMs: 60_000 } },
+  { auth: "admin", recent: true, body: z.object({ key: z.string().max(300).nullish(), service: z.string().trim().min(1).max(64).nullish() }), burst: { limit: 10, windowMs: 60_000 } },
   async ({ body, user, ip, zone }) => {
     if (body.key) return removeForwarding(user, { ip, zone }, { key: body.key });
     if (body.service) return removeForwarding(user, { ip, zone }, { service: body.service });

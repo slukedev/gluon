@@ -1,20 +1,21 @@
 import "server-only";
 import { now } from "../db";
 import { AppError } from "../errors";
-import { audit } from "../audit";
+import { audit, systemEvent, type AuditInput } from "../audit";
 import type { User } from "../auth/users";
-import { tryReadConfig, XMPP_C2S_PORT, XMPP_S2S_PORT } from "../caddy/routes";
+import { tryReadConfig } from "../caddy/routes";
 import { listApps } from "../docker/apps";
 import { serviceKind } from "@/lib/service-kind";
-import { RELAY_PORTS, TURN_PORT } from "../chat/turn";
+import { chatLabelOf, chatPortNeeds, type ChatNeed, type ChatNeeds } from "../chat/port-needs";
+import { chatSeen } from "../chat/seen";
 import { gamePortNeeds } from "../games/needs";
 import { identify, signOut, withRouter, type RouterPages } from "./bgw-client";
 import { deviceOption, forwardForm, ownForm, protocolOption, readForwards, readServices, restartButton, serviceForm, serviceOption, type Page, type RouterForward, type RouterService } from "./bgw-pages";
-import { assess, conflicts, covers, isServer, leftovers, planFixes, SERVICE_NAME_MAX, serviceNames, type PortNeed } from "./plan";
+import { assess, conflicts, covers, isServer, leftovers, planFixes, SERVICE_NAME_MAX, serviceNames, syncPlan, type NeedState, type PortNeed } from "./plan";
 import { access, codeOnHold, forget, markRejected, remember, storedGateways, updateCreated, type Access } from "./access";
-import { awaitRestart, knownIdentity } from "./monitor";
+import { awaitRestart, knownIdentity, seenIdentity } from "./monitor";
 import { serverNames, whereAmI } from "./where";
-import type { RouterStatus } from "@/lib/router-types";
+import type { ChatPortsView, RouterStatus } from "@/lib/router-types";
 
 /**
  * Only AT&T BGW gateways today, through their own admin pages. Gluon only removes services it made
@@ -24,10 +25,14 @@ import type { RouterStatus } from "@/lib/router-types";
 
 type Where = { ip: string; zone: string };
 
-/** The ports Gluon's own setup needs from the internet. */
-export async function portNeeds(): Promise<PortNeed[]> {
+/** A person's change is theirs in the activity log; keeping Gluon's own forwards in step is the server's. */
+const record = (user: User | null, where: Where | null, input: AuditInput) => (user ? audit(user, input, where ?? undefined) : systemEvent(input));
+
+/** The ports Gluon's own setup needs from the internet, with the chat servers' on their own. */
+export async function needsDetail(): Promise<{ needs: PortNeed[]; chat: ChatNeeds }> {
   const cfg = tryReadConfig();
-  const apps = await listApps().catch(() => []);
+  const apps = await listApps().catch(() => null);
+  const chat = chatPortNeeds({ routes: cfg?.routes ?? [], apps, seen: chatSeen });
   const out: PortNeed[] = [];
   const add = (n: PortNeed) => {
     if (!out.some((x) => x.key === n.key)) out.push(n);
@@ -36,28 +41,20 @@ export async function portNeeds(): Promise<PortNeed[]> {
     add({ key: "web-http", label: "Web (HTTP)", why: "Caddy proves each public address is yours and gets its certificate.", min: 80, max: 80, hostPort: 80, protocol: "tcp" });
     add({ key: "web-https", label: "Web (HTTPS)", why: "People open your public addresses.", min: 443, max: 443, hostPort: 443, protocol: "tcp" });
     for (const r of cfg.routes) {
-      if (r.type !== "subdomain" || r.enabled === false) continue;
-      if (r.xmpp) {
-        add({ key: "chat-c2s", label: "Chat sign-in", why: `Chat apps sign in to ${r.host}.`, min: XMPP_C2S_PORT, max: XMPP_C2S_PORT, hostPort: r.backend.port, protocol: "tcp" });
-        if (r.xmpp.s2s_port) add({ key: "chat-s2s", label: "Chat federation", why: "Other chat servers deliver messages.", min: XMPP_S2S_PORT, max: XMPP_S2S_PORT, hostPort: r.xmpp.s2s_port, protocol: "tcp" });
-      }
-      if (r.voice) add({ key: "voice", label: "Mumble", why: `Mumble apps connect to ${r.host}.`, min: 64738, max: 64738, hostPort: r.voice.port, protocol: "both" });
+      if (r.type === "subdomain" && r.enabled !== false && r.voice) add({ key: "voice", label: "Mumble", why: `Mumble apps connect to ${r.host}.`, min: 64738, max: 64738, hostPort: r.voice.port, protocol: "both" });
     }
   }
+  for (const c of chat.needs) add(c.need);
   for (const n of await gamePortNeeds().catch(() => [])) add(n);
-  for (const a of apps) {
-    const kind = serviceKind(a.containers.map((c) => c.image));
-    if (kind === "mumble") {
-      const port = a.containers.flatMap((c) => c.ports).find((p) => p.container === 64738 && p.proto === "tcp")?.host;
-      if (port) add({ key: "voice", label: "Mumble", why: "Mumble apps connect from outside your home.", min: 64738, max: 64738, hostPort: port, protocol: "both" });
-    }
-    if (a.containers.some((c) => /(^|\/)coturn(\/|:|$)/i.test(c.image))) {
-      add({ key: "calls-turn", label: "Call relay", why: "Chat apps ask the relay for a route for calls.", min: TURN_PORT, max: TURN_PORT, hostPort: TURN_PORT, protocol: "both" });
-      add({ key: "calls-media", label: "Call media", why: "Voice and video between homes and on mobile data.", min: RELAY_PORTS.min, max: RELAY_PORTS.max, hostPort: RELAY_PORTS.min, protocol: "udp" });
-    }
+  for (const a of apps ?? []) {
+    if (serviceKind(a.containers.map((c) => c.image)) !== "mumble") continue;
+    const port = a.containers.flatMap((c) => c.ports).find((p) => p.container === 64738 && p.proto === "tcp")?.host;
+    if (port) add({ key: "voice", label: "Mumble", why: "Mumble apps connect from outside your home.", min: 64738, max: 64738, hostPort: port, protocol: "both" });
   }
-  return out;
+  return { needs: out, chat };
 }
+
+export const portNeeds = async (): Promise<PortNeed[]> => (await needsDetail()).needs;
 
 async function readRouter(r: RouterPages) {
   const svc = await r.get("services");
@@ -101,7 +98,7 @@ interface Snap {
   services: RouterService[];
   forwards: RouterForward[];
 }
-type GS = typeof globalThis & { __gluonForwarding?: { snap: Snap | null; reading: Promise<Snap> | null } };
+type GS = typeof globalThis & { __gluonForwarding?: { snap: Snap | null; reading: Promise<Snap> | null; error?: string | null } };
 const remembered = () => ((globalThis as GS).__gluonForwarding ??= { snap: null, reading: null });
 
 /** From the last read when it's fresh, else one shared read. */
@@ -111,9 +108,17 @@ async function forwarding(gateway: string): Promise<Snap> {
   m.reading ??= withStoredCode(gateway, async (r) => {
     await readRouter(r);
     return m.snap!;
-  }).finally(() => {
-    m.reading = null;
-  });
+  })
+    .then(
+      (snap) => ((m.error = null), snap),
+      (e: unknown) => {
+        m.error = e instanceof Error ? e.message : "Couldn't read your router.";
+        throw e;
+      },
+    )
+    .finally(() => {
+      m.reading = null;
+    });
   return m.reading;
 }
 
@@ -182,7 +187,7 @@ const nameLimit = (page: Page) => {
  * Nothing is changed if any of it would collide with a port in use. Each step re-reads the router and
  * checks the change is there, so a refused or silently dropped change stops the run.
  */
-export async function fixForwarding(user: User, where: Where, keys: string[] | null): Promise<{ done: string[]; status: RouterStatus }> {
+export async function fixForwarding(user: User | null, where: Where | null, keys: string[] | null): Promise<{ done: string[]; status: RouterStatus }> {
   const me = await whereAmI();
   if (!me.gateway || !me.mac) throw new AppError("no_router", "Can't tell which device on your router is this server.", 409);
   if (!access(me.gateway)) throw new AppError("router_not_connected", "Connect Gluon to your router first.", 409);
@@ -235,7 +240,7 @@ export async function fixForwarding(user: User, where: Where, keys: string[] | n
       if (steps.length) await readRouter(r).catch(() => (remembered().snap = null));
     }
   });
-  audit(user, { action: "router.forward", target: gateway, summary: done.length ? `Router: ${done.join("; ")}` : "Router: everything was already forwarded", detail: { keys } }, where);
+  record(user, where, { action: "router.forward", target: gateway, summary: done.length ? `Router: ${done.join("; ")}` : "Router: everything was already forwarded", detail: { keys } });
   return { done, status: await routerStatus() };
 }
 
@@ -243,7 +248,7 @@ export async function fixForwarding(user: User, where: Where, keys: string[] | n
  * Only services Gluon made, and only while they go to this server: the forward first (the router
  * won't delete a service in use), then the service.
  */
-export async function removeForwarding(user: User, where: Where, target: { key: string } | { service: string }): Promise<RouterStatus> {
+export async function removeForwarding(user: User | null, where: Where | null, target: { key: string } | { service: string }): Promise<RouterStatus> {
   const me = await whereAmI();
   if (!me.gateway || !access(me.gateway)) throw new AppError("router_not_connected", "Connect Gluon to your router first.", 409);
   const need = "key" in target ? (await portNeeds()).find((n) => n.key === target.key) : null;
@@ -278,7 +283,7 @@ export async function removeForwarding(user: User, where: Where, target: { key: 
       await readRouter(r).catch(() => (remembered().snap = null));
     }
   });
-  audit(user, { action: "router.unforward", target: gateway, summary: `Router: stopped forwarding ${removed} and removed its service` }, where);
+  record(user, where, { action: "router.unforward", target: gateway, summary: `Router: stopped forwarding ${removed} and removed its service` });
   return routerStatus();
 }
 
@@ -303,4 +308,81 @@ export async function restartRouter(user: User, where: Where): Promise<{ request
   awaitRestart(me.gateway, requestedAt);
   audit(user, { action: "router.restart", target: me.gateway, summary: `Restarted the router (${model ?? "BGW"})` }, where);
   return { requestedAt };
+}
+
+/** The router Gluon may change for chat: a BGW it has the code for, and that code still works. */
+function managedRouter(gateway: string | null) {
+  const id = gateway ? seenIdentity(gateway) : null;
+  if (!gateway || id?.kind !== "bgw") return null;
+  const a = access(gateway);
+  return a ? { gateway, model: a.model ?? id.model, access: a, held: codeOnHold(a) } : null;
+}
+
+/**
+ * A chat server's ports for its page, from the last read of the router only: the page never waits
+ * on a sign-in, and a stale read is refreshed behind it.
+ */
+export async function chatForwarding(appId: string): Promise<ChatPortsView> {
+  const [me, detail] = await Promise.all([whereAmI(), needsDetail()]);
+  const mine = detail.chat.needs.filter((n) => n.appId === appId);
+  const server = { ip: me.lanIp, name: me.hostname };
+  const unknown = mine.map((n) => ({ need: n.need, domain: n.domain, status: "unknown" as const, service: null, device: null, ours: false }));
+  const r = managedRouter(me.gateway);
+  if (!r) return { needs: unknown, router: { managed: false, model: null, codeRejected: false, error: null, readAt: null }, server };
+  const m = remembered();
+  const snap = m.snap?.gateway === r.gateway ? m.snap : null;
+  if (!r.held && mine.length && (!snap || now() - snap.at >= FRESH_MS)) void forwarding(r.gateway).catch(() => undefined);
+  const router = { managed: true, model: r.model, codeRejected: r.held, error: r.held ? rejectedError().message : (m.error ?? null), readAt: snap?.at ?? null };
+  if (!snap) return { needs: unknown, router, server };
+  const states = assess(
+    mine.map((n) => n.need),
+    snap.services,
+    snap.forwards,
+    { names: serverNames(me) },
+  );
+  return { needs: states.map((st, i) => ({ ...st, domain: mine[i]!.domain, ours: !!st.service && r.access.created.includes(st.service) })), router, server };
+}
+
+/** Forward what a chat server is missing, the same way the router page does. */
+export async function forwardChat(user: User, where: Where, appId: string): Promise<{ done: string[]; ports: ChatPortsView }> {
+  const keys = (await needsDetail()).chat.needs.filter((n) => n.appId === appId).map((n) => n.need.key);
+  if (!keys.length) throw new AppError("not_found", "This chat server doesn't need any ports from the internet.", 404);
+  const { done } = await fixForwarding(user, where, keys);
+  return { done, ports: await chatForwarding(appId) };
+}
+
+export interface ChatRouterState {
+  needs: (NeedState & Pick<ChatNeed, "domain" | "appId">)[];
+  model: string | null;
+}
+
+/**
+ * In the background: removes the forwards Gluon made for chat ports that moved or went away (chat
+ * uninstalled, federation or calls turned off) and forwards the moved ports in their place. Never
+ * a forward Gluon didn't make, never one going to another device, and nothing while any chat
+ * server's needs are unknown. Answers the chat ports as the router has them afterwards, or null
+ * when there's no router Gluon manages.
+ */
+export async function syncChatForwards(): Promise<ChatRouterState | null> {
+  const me = await whereAmI();
+  const r = managedRouter(me.gateway);
+  if (!r || r.held) return null;
+  const detail = await needsDetail();
+  const server = { names: serverNames(me) };
+  let snap = await forwarding(r.gateway);
+  const states = assess(detail.needs, snap.services, snap.forwards, server);
+  const group = new Set(detail.chat.needs.map((n) => n.need.key));
+  const plan = syncPlan(states, group, chatLabelOf, r.access.created, snap.services, snap.forwards, server, detail.chat.sure);
+  for (const service of plan.remove) {
+    await removeForwarding(null, null, { service }).catch((e: unknown) => console.warn(`[gluon] router: couldn't remove ${service}`, e instanceof Error ? e.message : e));
+  }
+  if (plan.add.length) await fixForwarding(null, null, plan.add).catch((e: unknown) => console.warn("[gluon] router: couldn't forward the moved chat ports", e instanceof Error ? e.message : e));
+  if (plan.remove.length || plan.add.length) snap = await forwarding(r.gateway);
+  const after = assess(
+    detail.chat.needs.map((n) => n.need),
+    snap.services,
+    snap.forwards,
+    server,
+  );
+  return { needs: after.map((st, i) => ({ ...st, domain: detail.chat.needs[i]!.domain, appId: detail.chat.needs[i]!.appId })), model: r.model };
 }

@@ -1,3 +1,4 @@
+import { portText as portsText } from "@/lib/router-types";
 import type { Protocol, RouterForward, RouterService } from "./bgw-pages";
 
 /** Pure, so it's tested without a router. */
@@ -130,7 +131,6 @@ export function leftovers(created: string[], states: NeedState[], services: Rout
 
 const overlap = (a: { min: number; max: number; protocol: Protocol }, b: { min: number; max: number; protocol: Protocol }) =>
   a.min <= b.max && b.min <= a.max && (a.protocol === "both" || b.protocol === "both" || a.protocol === b.protocol);
-const portsText = (x: { min: number; max: number; protocol: Protocol }) => `${x.protocol === "both" ? "TCP/UDP" : x.protocol.toUpperCase()} ${x.min === x.max ? x.min : `${x.min}-${x.max}`}`;
 
 /**
  * Before forwarding what's missing: would any of it collide with what's already there? A public
@@ -155,4 +155,34 @@ export function conflicts(fixing: NeedState[], allNeeds: PortNeed[], services: R
     }
   }
   return [...new Set(out)];
+}
+
+export interface SyncPlan {
+  /** Services Gluon made for a need that moved or went away, to stop forwarding and remove. */
+  remove: string[];
+  /** Needs to forward in their place. */
+  add: string[];
+}
+
+/**
+ * Keeping Gluon's own forwards for a group of needs (chat) in step, in the background. A service
+ * Gluon made that no need uses any more is removed while it still comes to this server; a missing
+ * need is forwarded only in place of one of those with the same label, so a moved port follows but
+ * nothing the person never asked Gluon to forward is opened. `sure` false (a chat server didn't
+ * answer) changes nothing, since a need that only looks gone would lose its forward.
+ */
+export function syncPlan(states: NeedState[], group: Set<string>, labelOf: (service: string) => string | null, created: string[], services: RouterService[], forwards: RouterForward[], server: { names: string[] }, sure: boolean): SyncPlan {
+  if (!sure) return { remove: [], add: [] };
+  const stale = leftovers(created, states, services, forwards).filter((l) => labelOf(l.service) !== null && (!l.device || isServer(l.device, server)));
+  const freed = new Map<string, number>();
+  for (const l of stale) freed.set(labelOf(l.service)!, (freed.get(labelOf(l.service)!) ?? 0) + 1);
+  const add: string[] = [];
+  for (const st of states) {
+    if (st.status !== "missing" || !group.has(st.need.key)) continue;
+    const left = freed.get(st.need.label) ?? 0;
+    if (!left) continue;
+    freed.set(st.need.label, left - 1);
+    add.push(st.need.key);
+  }
+  return { remove: stale.map((l) => l.service), add };
 }

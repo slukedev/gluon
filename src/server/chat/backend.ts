@@ -4,6 +4,7 @@ import { AppError } from "../errors";
 import { chatServerOf } from "@/lib/service-kind";
 import * as prosody from "./prosody";
 import * as quark from "./quark";
+import { noteChatSeen } from "./seen";
 import type { ChatConfigView, ChatInvite, ChatServerKind, ChatSnapshot } from "@/lib/chat-types";
 
 /**
@@ -48,7 +49,9 @@ export async function chatApps(opts: { running?: boolean } = {}): Promise<{ app:
 
 export async function chatSnapshot(appId: string): Promise<ChatSnapshot> {
   const t = await chatTarget(appId);
-  return t.kind === "quark" ? quark.quarkSnapshotOf(t) : prosody.chatSnapshot(appId);
+  const snap = await (t.kind === "quark" ? quark.quarkSnapshotOf(t) : prosody.chatSnapshot(appId));
+  noteChatSeen(appId, snap);
+  return snap;
 }
 
 export const USERNAME_RE = prosody.USERNAME_RE;

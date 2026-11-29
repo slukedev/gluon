@@ -8,6 +8,9 @@ export interface PortNeedT {
   protocol: "tcp" | "udp" | "both";
 }
 
+/** As people type them into a router: "TCP 5222", "TCP/UDP 3478", "UDP 49160-49200". */
+export const portText = (n: Pick<PortNeedT, "protocol" | "min" | "max">) => `${n.protocol === "both" ? "TCP/UDP" : n.protocol.toUpperCase()} ${n.min === n.max ? n.min : `${n.min}-${n.max}`}`;
+
 export interface NeedStateT {
   need: PortNeedT;
   /** unknown: Gluon can't read the router (not connected, or not a router it manages). */
@@ -178,4 +181,19 @@ export interface RouterGlance {
   now: { rx: number; tx: number; at: number } | null;
   bootAt: number | null;
   readAt: number | null;
+  /** Admins only: whether Gluon has the access code, and the router still takes it. */
+  access?: { connected: boolean; codeRejected: boolean };
+}
+
+/** One of a chat server's ports, as its page shows it. */
+export interface ChatPortT extends NeedStateT {
+  /** The chat domain it serves; null for the call relay. */
+  domain: string | null;
+}
+
+export interface ChatPortsView {
+  needs: ChatPortT[];
+  /** managed: a router Gluon reads and may change, with the access code. Otherwise the page lists the ports to forward by hand. */
+  router: { managed: boolean; model: string | null; codeRejected: boolean; error: string | null; readAt: number | null };
+  server: { ip: string | null; name: string };
 }
