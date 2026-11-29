@@ -2,7 +2,9 @@
 import * as React from "react";
 import { ChatBubble, Globe, Lock, Server } from "iconoir-react";
 import type { ChatServerCandidate, NetworkStatus, RouteT, RoutesResponse, SubdomainRouteT } from "@/lib/network-types";
-import { ApiError } from "@/lib/client/api";
+import type { RouterStatus } from "@/lib/router-types";
+import { ApiError, useApi } from "@/lib/client/api";
+import { CopyButton } from "@/components/ui/CopyButton";
 import { Dialog } from "@/components/ui/Dialog";
 import { Button } from "@/components/ui/Button";
 import { Field, Input, Switch } from "@/components/ui/Field";
@@ -284,7 +286,10 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
     ? `${bare(data.urls[existing.id] ?? "")} points web visitors at port ${existing.backend.port}, which only chat apps understand. This keeps the address and sets it up the way XMPP expects.`
     : undefined;
   const primary = last ? (existing ? "Save changes" : "Put it on the internet") : "Continue";
-  const ports = [form.c2s, ...(form.federation ? [form.s2s] : [])];
+  const ports = [form.c2s, ...(form.federation ? [form.s2s] : [])].map((p) => `TCP ${p}`);
+  // The same read Network's port forwarding makes, so this costs nothing more.
+  const router = useApi<RouterStatus>(open ? "/api/network/router" : null).data;
+  const managed = !!router?.supported && router.connected;
 
   return (
     <Dialog
@@ -565,14 +570,15 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
                   <li>
                     <Globe aria-hidden />
                     <span>
-                      Your router has to forward port{ports.length > 1 ? "s" : ""}{" "}
+                      {managed ? `Gluon can forward ` : "Forward "}
                       {ports.map((p, i) => (
                         <React.Fragment key={p}>
                           {i > 0 && " and "}
                           <span className="mono">{p}</span>
                         </React.Fragment>
                       ))}{" "}
-                      to this server. Once it&rsquo;s saved, Gluon tries them through your internet address and tells you if one doesn&rsquo;t get through.
+                      {managed ? `on your ${router.model ?? "router"} once it’s saved.` : <>to {router?.server.ip ? <span className="mono">{router.server.ip}</span> : "this server"} on your router. </>}
+                      {!managed && <CopyButton value={ports.join(", ")} label="Copy the ports" />}
                     </span>
                   </li>
                   {converting && mode !== "none" && (

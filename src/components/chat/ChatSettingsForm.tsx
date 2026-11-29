@@ -216,7 +216,7 @@ export function ChatSettingsForm({ host, disabled, saver, multipleHosts, onCalls
         <Setting
           toggle
           title="Chat with other servers"
-          desc="People here can talk to anyone on another XMPP server, like email between providers. Needs port 5269 open on your router."
+          desc="People here can talk to anyone on another XMPP server, like email between providers."
           control={<Switch checked={v.federation} disabled={off} onChange={(x) => set("federation", x)} aria-label="Chat with other servers" />}
         />
 

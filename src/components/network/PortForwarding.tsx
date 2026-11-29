@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 import { mutate as mutateGlobal } from "swr";
-import type { LeftoverT, NeedStateT, RouterStatus } from "@/lib/router-types";
+import { portText as ports, type LeftoverT, type NeedStateT, type RouterStatus } from "@/lib/router-types";
 import { api, ApiError, useApi } from "@/lib/client/api";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
@@ -17,13 +17,12 @@ const URL = "/api/network/router";
 /** The router page reads this too: connecting or forgetting changes what it can do. */
 const OVERVIEW = "/api/network/router/overview";
 const quiet = (e: unknown) => e instanceof ApiError && e.code === "reauth_cancelled";
-const ports = (n: Pick<NeedStateT["need"], "protocol" | "min" | "max">) => `${n.protocol === "both" ? "TCP/UDP" : n.protocol.toUpperCase()} ${n.min === n.max ? n.min : `${n.min}-${n.max}`}`;
 
-function State({ st, server }: { st: NeedStateT; server: string }) {
+export function NeedState({ st, server, unknown = "Not checked" }: { st: Pick<NeedStateT, "status" | "device">; server: string; unknown?: string }) {
   if (st.status === "forwarded") return <StateLine state="running" label={`Forwarded to ${st.device ?? server}`} />;
   if (st.status === "elsewhere") return <StateLine state="attention" label={`Goes to ${st.device}`} />;
   if (st.status === "missing") return <StateLine state="attention" label="Not forwarded" />;
-  return <StateLine state="unknown" label="Not checked" />;
+  return <StateLine state="unknown" label={unknown} />;
 }
 
 export function PortForwarding({ onRouterPage }: { onRouterPage?: boolean } = {}) {
@@ -104,7 +103,7 @@ export function PortForwarding({ onRouterPage }: { onRouterPage?: boolean } = {}
             Forward {missing.length === 1 ? "the missing port" : `${missing.length} missing`}
           </Button>
         ) : router ? (
-          !onRouterPage && data?.gateway ? (
+          !onRouterPage && data?.supported ? (
             <Link href="/network/router" className={s.routerLink} title="Open the router page">
               {router}
             </Link>
@@ -179,7 +178,7 @@ export function PortForwarding({ onRouterPage }: { onRouterPage?: boolean } = {}
                     {!data.connected && <CopyButton value={ports(st.need)} size="sm" label={`Copy ${ports(st.need)}`} />}
                   </span>
                   <span className={s.state}>
-                    <State st={st} server={server} />
+                    <NeedState st={st} server={server} />
                     {st.status === "elsewhere" && <span className={s.why}>Change it on the router if it should come here.</span>}
                   </span>
                   <span className={s.act}>

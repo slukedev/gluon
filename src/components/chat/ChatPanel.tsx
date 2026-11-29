@@ -16,6 +16,7 @@ import { Capabilities } from "./Capabilities";
 import { ChatSettingsForm, useSettingsSaver } from "./ChatSettingsForm";
 import { Rooms } from "./Rooms";
 import { ChatDns } from "./ChatDns";
+import { ChatPorts, useChatPorts } from "./ChatPorts";
 import s from "./chat.module.css";
 
 const CallsDialog = dynamic(() => import("./Calls").then((m) => m.CallsDialog), { ssr: false });
@@ -91,8 +92,9 @@ export function ChatPanel({ appId, appName, running, server: serverHint }: { app
           {host.problem} Its log under Logs has the details.
         </Notice>
       )}
-      <ReachNotice host={host.host} />
+      <ReachNotice appId={appId} host={host.host} />
       <ChatDns appId={appId} host={host.host} />
+      <ChatPorts appId={appId} host={host.host} />
 
       <Accounts appId={appId} host={host} server={server} onChanged={() => void mutate()} onAdd={() => setAdding(true)} />
       <Invites appId={appId} host={host} onChanged={() => void mutate()} onInvite={() => setInviting(true)} />
@@ -167,8 +169,11 @@ function Lead({ snap, hostName, onAdd, onInvite }: { snap: ChatSnapshot; hostNam
   );
 }
 
-function ReachNotice({ host }: { host: string }) {
+function ReachNotice({ appId, host }: { appId: string; host: string }) {
   const { data } = useApi<NetworkStatus>("/api/network/status", { refresh: 60_000 });
+  // With a router Gluon reads, the ports section below says which port is missing and forwards it.
+  const ports = useChatPorts(appId, host);
+  if (ports.data?.router.managed) return null;
   const route = data?.routes.find((r) => r.xmpp?.domain === host);
   const reach = route?.xmpp?.reach;
   if (!route || !reach || reach.state !== "blocked") return null;

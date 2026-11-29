@@ -219,3 +219,12 @@
 .facts2 dt { color: var(--muted); font-weight: 560; }
 .facts2 dd { margin: 0; min-width: 0; }
 @media (max-width: 520px) { .facts2 > div { grid-template-columns: minmax(0, 1fr); } }
+
+li.portRow { grid-template-columns: minmax(180px, 1.6fr) minmax(130px, 0.8fr) minmax(160px, 1.1fr); }
+@container forwarding (max-width: 640px) {
+  li.portRow { grid-template-columns: minmax(0, 1fr); grid-template-areas: "what" "ports" "state"; }
+}
+.portsBox { border: 1px solid var(--line); border-radius: var(--radius-control); overflow: hidden; }
+.portLine { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--text-sm); color: var(--ink-2); line-height: 1.6; }
+.portLine > span { min-width: 0; max-width: 72ch; }
+.portLine .mono { color: var(--ink); white-space: nowrap; }

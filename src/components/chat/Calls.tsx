@@ -11,6 +11,7 @@ import { StateLine } from "@/components/ui/StateLine";
 import { toast } from "@/components/ui/Toast";
 import { JobProgress } from "@/components/builder/JobProgress";
 import { emptyJob, reduceJob, type JobView } from "@/components/builder/state";
+import { ChatPorts, useChatPorts } from "./ChatPorts";
 import s from "./chat.module.css";
 
 const STAGES = [
@@ -82,6 +83,7 @@ export function CallsDialog({ open, onOpenChange, appId, onChanged }: { open: bo
   const [job, setJob] = React.useState<JobView | null>(null);
   const [failure, setFailure] = React.useState<string | null>(null);
   const [confirm, confirmNode] = useConfirm();
+  const router = useChatPorts(appId, "", { calls: true }).data?.router;
 
   React.useEffect(() => {
     if (open) {
@@ -184,7 +186,7 @@ export function CallsDialog({ open, onOpenChange, appId, onChanged }: { open: bo
             </Notice>
           )}
           {(on || st.relay) && <Checks st={st} />}
-          <Forwarding st={st} />
+          {router?.managed ? on && <ChatPorts appId={appId} host="" calls /> : <Forwarding st={st} />}
         </div>
       )}
       {confirmNode}
