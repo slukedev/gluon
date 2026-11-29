@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MARK, plan, wanted, type ExistingRecord, type PlanInput, type PlanRoute } from "./plan";
+import { planSrv, routeSrvWants } from "./srv-plan";
 
 const route = (host: string, extra: Partial<PlanRoute> = {}): PlanRoute => ({ host, name: host.split(".")[0]!, enabled: true, web: true, direct: false, ...extra });
 const input = (extra: Partial<PlanInput> = {}): PlanInput => ({
@@ -184,5 +185,79 @@ describe("wildcards and the names beneath them", () => {
     const p = plan(input({ routes: [route("photos.example.com")], defer: ["photos.example.com"] }), [rec("example.com", "A", "203.0.113.7", true), rec("*.example.com", "A", "203.0.113.7", true), theirs]);
     expect(p.names.find((n) => n.name === "photos.example.com")).toMatchObject({ state: "deferred", foreign: true });
     expect(p.actions).toEqual([]);
+  });
+});
+
+describe("chat SRV records", () => {
+  const D = "chat.example.com";
+  const chatRoute = (ports: { c2s: number; tls?: number | null; s2s: number | null }, extra: Record<string, unknown> = {}) => ({
+    type: "subdomain",
+    enabled: true,
+    host: D,
+    backend: { port: ports.c2s },
+    xmpp: { s2s_port: ports.s2s, tls_port: ports.tls ?? null },
+    ...extra,
+  });
+  const srv = (name: string, port: number, comment: string | null = MARK, target = D, priority = 0, weight = 5) => ({ id: `s${++n}`, name, comment, srv: { priority, weight, port, target } });
+  const C = `_xmpp-client._tcp.${D}`;
+  const T = `_xmpps-client._tcp.${D}`;
+  const S = `_xmpp-server._tcp.${D}`;
+
+  it("creates every record for a chat server on moved ports, and none for a standard one", () => {
+    const alt = planSrv(routeSrvWants([chatRoute({ c2s: 5322, tls: 5323, s2s: 5369 })]), []);
+    expect(alt.actions).toEqual([
+      { op: "create", name: C, data: { priority: 0, weight: 5, port: 5322, target: D } },
+      { op: "create", name: T, data: { priority: 0, weight: 5, port: 5323, target: D } },
+      { op: "create", name: S, data: { priority: 0, weight: 5, port: 5369, target: D } },
+    ]);
+    const std = planSrv(routeSrvWants([chatRoute({ c2s: 5222, tls: 5223, s2s: 5269 })]), []);
+    expect(std.actions).toEqual([]);
+    expect(std.names.map((x) => x.state)).toEqual(["skip", "skip", "skip"]);
+  });
+
+  it("ignores addresses that are off, and isn't fooled by non-chat routes", () => {
+    expect(routeSrvWants([chatRoute({ c2s: 5322, s2s: null }, { enabled: false }), { type: "subdomain", host: "web.example.com", backend: { port: 8080 } }, { type: "path", host: D }])).toEqual([]);
+  });
+
+  it("moves its own records when the ports change, and removes its own duplicates", () => {
+    const p = planSrv(routeSrvWants([chatRoute({ c2s: 5422, s2s: null })]), [srv(C, 5322), srv(C, 5222)]);
+    expect(p.actions.map((a) => a.op)).toEqual(["delete", "update"]);
+    expect(p.actions[1]).toMatchObject({ op: "update", name: C, data: { port: 5422 } });
+  });
+
+  it("leaves records it didn't make alone when they point elsewhere, but takes them as right when they agree", () => {
+    const wants = routeSrvWants([chatRoute({ c2s: 5322, s2s: 5369 })]);
+    const p = planSrv(wants, [srv(C, 5222, null), srv(S, 5369, "made by hand", D, 0, 10)]);
+    expect(p.actions).toEqual([]);
+    expect(p.names.find((x) => x.name === C)?.state).toBe("conflict");
+    // Same place, different weight: apps land in the same spot, so nobody's record is rewritten.
+    expect(p.names.find((x) => x.name === S)?.state).toBe("ok");
+  });
+
+  it("rewrites a name the admin handed to Gluon like one of its own", () => {
+    const p = planSrv(routeSrvWants([chatRoute({ c2s: 5322, s2s: null })]), [srv(C, 5222, null)], [C.toUpperCase()]);
+    expect(p.actions).toMatchObject([{ op: "update", name: C, data: { port: 5322 } }]);
+  });
+
+  it("fixes its own stale record on a standard install instead of skipping it", () => {
+    const p = planSrv(routeSrvWants([chatRoute({ c2s: 5222, s2s: 5269 })]), [srv(C, 5322)]);
+    expect(p.actions).toMatchObject([{ op: "update", name: C, data: { port: 5222 } }]);
+  });
+
+  it("cleans up its own chat records once federation is off or the address is gone, and nobody else's", () => {
+    const p = planSrv(routeSrvWants([chatRoute({ c2s: 5322, s2s: null })]), [
+      srv(C, 5322),
+      srv(S, 5369),
+      srv("_xmpp-server._tcp.old.example.com", 5369),
+      srv("_xmpp-server._tcp.theirs.example.com", 5269, null),
+      srv("_sip._tcp.example.com", 5060),
+    ]);
+    expect(p.actions.map((a) => `${a.op} ${a.name}`)).toEqual([`delete ${S}`, "delete _xmpp-server._tcp.old.example.com"]);
+  });
+
+  it("matches international domains in their ASCII form", () => {
+    const p = planSrv(routeSrvWants([{ ...chatRoute({ c2s: 5322, s2s: null }), host: "chat.bücher.example" }]), [srv("_xmpp-client._tcp.chat.xn--bcher-kva.example", 5322, MARK, "chat.xn--bcher-kva.example")]);
+    expect(p.actions).toEqual([]);
+    expect(p.names[0]!.state).toBe("ok");
   });
 });

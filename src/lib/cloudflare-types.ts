@@ -30,6 +30,14 @@ export interface ManagedName {
   zone: string;
 }
 
+export interface SrvSyncName {
+  name: string;
+  zone: string;
+  /** conflict: records Gluon didn't make point somewhere else, and Gluon leaves them alone. */
+  state: "ok" | "changed" | "conflict" | "error";
+  message: string | null;
+}
+
 export interface CloudflareZoneT {
   id: string;
   name: string;
@@ -72,6 +80,8 @@ export interface CloudflareStatus {
     readOnly: string[];
     /** Problems that aren't about one name (no internet address, token revoked). */
     problems: string[];
+    /** Chat domains' SRV records. Missing from a sync made before Gluon kept them. */
+    srv?: SrvSyncName[];
   };
   kept: KeptName[];
   /** cloudflare-ddns is on this server: what it keeps, and whether Gluon can take over. */

@@ -15,6 +15,7 @@ import { Invites, InviteDialog } from "./Invites";
 import { Capabilities } from "./Capabilities";
 import { ChatSettingsForm, useSettingsSaver } from "./ChatSettingsForm";
 import { Rooms } from "./Rooms";
+import { ChatDns } from "./ChatDns";
 import s from "./chat.module.css";
 
 const CallsDialog = dynamic(() => import("./Calls").then((m) => m.CallsDialog), { ssr: false });
@@ -91,6 +92,7 @@ export function ChatPanel({ appId, appName, running, server: serverHint }: { app
         </Notice>
       )}
       <ReachNotice host={host.host} />
+      <ChatDns appId={appId} host={host.host} />
 
       <Accounts appId={appId} host={host} server={server} onChanged={() => void mutate()} onAdd={() => setAdding(true)} />
       <Invites appId={appId} host={host} onChanged={() => void mutate()} onInvite={() => setInviting(true)} />

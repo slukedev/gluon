@@ -122,6 +122,20 @@ export interface XmppSettings {
   s2s_port: number | null;
   http_port: number | null;
   cert_sync: { container: string; dir: string } | null;
+  /**
+   * The chat server's container on Caddy's own network. Caddy then reaches its web side by name on
+   * `http_port` (the container's port), so no host port is published and the chat server sees
+   * Caddy's address rather than Docker's gateway.
+   */
+  http_host?: string | null;
+  /** The host port chat apps use for TLS from the start (XEP-0368), when it has one. */
+  tls_port?: number | null;
+}
+
+/** Where Caddy sends a chat route's web side, or null when it has none. */
+export function xmppWebBackend(r: SubdomainRoute & { xmpp: XmppSettings }): Backend | null {
+  if (!r.xmpp.http_port) return null;
+  return r.xmpp.http_host ? { host: r.xmpp.http_host, port: r.xmpp.http_port, tls: false } : { host: r.backend.host, port: r.xmpp.http_port, tls: false };
 }
 
 export const XMPP_C2S_PORT = 5222;
@@ -300,7 +314,7 @@ export function publicPorts(cfg: RoutesConfig): Map<number, string> {
     const where = routeUrl(cfg, r).replace(/^https?:\/\//, "").replace(/\/$/, "");
     // Chat and voice ports are reached directly, not through Caddy; only a chat server's web side is.
     if (r.type === "subdomain" && (r.xmpp || r.voice)) {
-      if (r.xmpp?.http_port && httpsMode(r) !== "none") add({ ...r.backend, port: r.xmpp.http_port }, where);
+      if (r.xmpp?.http_port && !r.xmpp.http_host && httpsMode(r) !== "none") add({ ...r.backend, port: r.xmpp.http_port }, where);
       continue;
     }
     add(r.backend, r.type === "subdomain" && r.only_paths?.length ? `${where}${r.only_paths[0]!.replace(/\/?\*$/, "")}` : where);
@@ -317,7 +331,7 @@ export function appLinks(routes: Route[]): [number, string][] {
     if (r.type !== "subdomain" || r.redirect_to || r.voice || r.site || httpsMode(r) === "none") continue;
     const url = `${httpsMode(r) === "http" ? "http" : "https"}://${r.host}`;
     // A chat server's client port speaks XMPP, not HTTP: only its web side gets a tile link.
-    const port = r.xmpp ? r.xmpp.http_port : r.only_paths?.length ? null : r.backend.port;
+    const port = r.xmpp ? (r.xmpp.http_host ? null : r.xmpp.http_port) : r.only_paths?.length ? null : r.backend.port;
     if (port && r.backend.host === THIS_SERVER && !links.has(port)) links.set(port, url);
     for (const x of r.extra_paths ?? []) {
       if (x.backend.host === THIS_SERVER && !links.has(x.backend.port)) links.set(x.backend.port, url);
@@ -469,7 +483,7 @@ function xmppSiteLines(r: SubdomainRoute, x: XmppSettings, tileMap: string[], op
       // can be large and the chat server sets its own CORS headers on them.
       "\t# BOSH, WebSocket and file uploads: the chat server's own web port.",
       "\thandle {",
-      ...backendLines({ host: r.backend.host, port: x.http_port, tls: false }, 2),
+      ...backendLines(xmppWebBackend({ ...r, xmpp: x })!, 2),
       "\t}",
     );
   } else {
@@ -607,9 +621,10 @@ function cleanPort(v: unknown, rid: string, field: string, label: string): numbe
 function cleanXmpp(raw: Record<string, unknown>, backend: Backend, rid: string): XmppSettings {
   const s2s = cleanPort(raw.s2s_port, rid, "s2s_port", "The federation port");
   const httpPort = cleanPort(raw.http_port, rid, "http_port", "The chat server's web port");
-  if (httpPort !== null && httpPort === backend.port) invalid("The web port can't be the same as the port chat apps connect to.", rid, "http_port");
+  const webHost = raw.http_host === null || raw.http_host === undefined || raw.http_host === "" ? null : String(raw.http_host).trim();
+  if (httpPort !== null && !webHost && httpPort === backend.port) invalid("The web port can't be the same as the port chat apps connect to.", rid, "http_port");
   if (s2s !== null && s2s === backend.port) invalid("The federation port can't be the same as the port chat apps connect to.", rid, "s2s_port");
-  if (s2s !== null && httpPort !== null && s2s === httpPort) invalid("The web port can't be the same as the federation port.", rid, "http_port");
+  if (s2s !== null && httpPort !== null && !webHost && s2s === httpPort) invalid("The web port can't be the same as the federation port.", rid, "http_port");
   let sync: XmppSettings["cert_sync"] = null;
   const cs = raw.cert_sync as Record<string, unknown> | null | undefined;
   if (cs && typeof cs === "object") {
@@ -619,7 +634,11 @@ function cleanXmpp(raw: Record<string, unknown>, backend: Backend, rid: string):
     if (!DIR_RE.test(dir) || dir.split("/").includes("..")) invalid(`“${dir}” isn't a valid folder inside the container.`, rid, "cert_dir");
     sync = { container, dir };
   }
-  return { s2s_port: s2s, http_port: httpPort, cert_sync: sync };
+  const tls = cleanPort(raw.tls_port, rid, "tls_port", "The chat server's TLS port");
+  if (tls !== null && (tls === backend.port || tls === s2s)) invalid("The TLS port can't be the same as another chat port.", rid, "tls_port");
+  if (webHost !== null && (!CONTAINER_RE.test(webHost) || webHost.length > 63)) invalid("That isn't a container name Caddy can reach.", rid, "http_host");
+  if (webHost !== null && httpPort === null) invalid("Pick the port the chat server's web side listens on in its container.", rid, "http_port");
+  return { s2s_port: s2s, http_port: httpPort, cert_sync: sync, ...(webHost ? { http_host: webHost } : {}), ...(tls !== null ? { tls_port: tls } : {}) };
 }
 
 const FILE_RE = /^(\/[A-Za-z0-9._@+-]+)+$/;

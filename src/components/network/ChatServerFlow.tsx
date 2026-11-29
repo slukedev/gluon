@@ -150,6 +150,7 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
   const canSync = mode === "auto" || mode === "own";
   const sync = form.sync && canSync;
   const web = form.web && mode !== "none";
+  const webHost = existing?.xmpp?.http_host ?? null;
   const storedCert = existing ? data.certs?.[existing.id] : undefined;
   const prevRoute = existing;
   const newCert = hasNewCert(form.https, prevRoute, storedCert, domain);
@@ -169,8 +170,8 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
       if (form.federation && !portOk(form.s2s)) e.s2s = "Enter the port other servers connect to, usually 5269.";
       else if (form.federation && form.s2s === form.c2s) e.s2s = "This can't be the same port chat apps sign in on.";
       if (web && !portOk(form.http)) e.http = "Enter the chat server's web port, usually 5280.";
-      else if (web && form.http === form.c2s) e.http = "This can't be the same port chat apps sign in on.";
-      else if (web && form.federation && form.http === form.s2s) e.http = "This can't be the same port other servers connect to.";
+      else if (web && !webHost && form.http === form.c2s) e.http = "This can't be the same port chat apps sign in on.";
+      else if (web && !webHost && form.federation && form.http === form.s2s) e.http = "This can't be the same port other servers connect to.";
       if (sync && !form.container) e.sync = "Pick the chat server's container on the first step, or turn this off.";
       if (sync && !DIR_RE.test(form.syncDir.trim())) e.syncDir = "Enter a folder inside the container, like /etc/prosody/certs.";
     }
@@ -227,6 +228,8 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
         s2s_port: form.federation ? Number(form.s2s) : null,
         http_port: web ? Number(form.http) : null,
         cert_sync: sync && form.container ? { container: form.container, dir: form.syncDir.trim() } : null,
+        ...(web && webHost ? { http_host: webHost } : {}),
+        ...(existing?.xmpp?.tls_port ? { tls_port: existing.xmpp.tls_port } : {}),
       },
       ...(httpsSetting(form.https) ? { https: httpsSetting(form.https) } : {}),
     };
@@ -533,7 +536,7 @@ export function ChatServerFlow({ target, data, status, commit, onClose, onReload
                   <Recap label="Web side" onChange={() => void go("options")}>
                     {web ? (
                       <>
-                        BOSH and WebSocket <span className={`${f.dim} mono`}>:{form.http}</span>
+                        BOSH and WebSocket <span className={`${f.dim} mono`}>{webHost ?? ""}:{form.http}</span>
                       </>
                     ) : mode === "none" ? (
                       "None here"

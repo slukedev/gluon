@@ -12,6 +12,7 @@ import "./integrations";
 import "./files";
 import "./network";
 import "./cloudflare";
+import "./chat/checks";
 import "./diagnostics";
 import "./monitors";
 import "./notify";

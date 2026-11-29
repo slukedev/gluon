@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { FindingRecords } from "@/components/chat/SrvRecords";
 import Link from "next/link";
 import { MoreHoriz } from "iconoir-react";
 import type { Finding, Remedy } from "@/server/findings";
@@ -259,6 +260,7 @@ export function NeedsYou({
             <div className={s.needText}>
               <p className={s.needTitle}>{f.title}</p>
               {f.cause && <p className={s.needCause}>{f.cause}</p>}
+              <FindingRecords finding={f} />
               <p className={s.needMeta}>
                 {done ? (
                   <span className={s.needSettled}>Done. Confirming on the next check.</span>

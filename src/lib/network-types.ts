@@ -77,6 +77,10 @@ export interface XmppSettingsT {
   http_port: number | null;
   /** Copy Caddy's certificate for the domain into this container and reload it. */
   cert_sync: { container: string; dir: string } | null;
+  /** The chat server's container on Caddy's network: its web side is reached by name, with no host port. */
+  http_host?: string | null;
+  /** The host port for chat apps that use TLS from the start. */
+  tls_port?: number | null;
 }
 export interface PathRouteT extends RouteBase {
   type: "path";

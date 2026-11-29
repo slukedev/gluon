@@ -1,0 +1,51 @@
+.wrap { display: grid; gap: 10px; justify-items: start; min-width: 0; margin-top: 10px; container-type: inline-size; width: 100%; }
+.table { display: grid; width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--panel); color: var(--ink); }
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) 44px 60px 56px 56px minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px 6px 4px 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.head {
+  min-height: 32px;
+  border-top: 0;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  font-family: var(--font-display);
+  font-stretch: 85%;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.name, .target { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.type { color: var(--ink-2); }
+.port { font-weight: 600; }
+.copy { justify-self: end; }
+
+/* Narrow: the name on its own line, the values as labelled pairs beneath it, the copy button beside. */
+@container (max-width: 620px) {
+  .head { display: none; }
+  .row {
+    grid-template-columns: repeat(4, max-content) minmax(0, 1fr);
+    grid-template-areas: "name name name name copy" "type pri wt port copy" "target target target target copy";
+    gap: 4px 14px;
+    padding: 10px 6px 10px 12px;
+    border-top: 0;
+  }
+  .row + .row { border-top: 1px solid var(--line); }
+  .head + .row { border-top: 0; }
+  .name { grid-area: name; font-weight: 600; }
+  .row > [data-label] { display: inline-flex; gap: 6px; align-items: baseline; }
+  .row > [data-label]::before { content: attr(data-label); font-family: var(--font-sans); font-size: var(--text-xs); color: var(--muted); font-weight: 400; }
+  .type { grid-area: type; }
+  .row > [data-label="Priority"] { grid-area: pri; }
+  .row > [data-label="Weight"] { grid-area: wt; }
+  .port { grid-area: port; }
+  .target { grid-area: target; }
+  .copy { grid-area: copy; align-self: center; }
+}

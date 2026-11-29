@@ -1,7 +1,7 @@
 import type { XmppStatus } from "@/lib/network-types";
 
 /** What a chat server's own checks add: faults stop people signing in, the rest is attention. */
-export function xmppVerdict(x: XmppStatus): { state: "fault" | "attention"; summary: string } | null {
+export function xmppVerdict(x: XmppStatus, opts: { srv?: boolean } = {}): { state: "fault" | "attention"; summary: string } | null {
   const c2s = x.c2s;
   if (c2s.reachable && c2s.error) return { state: "fault", summary: `Chat apps can't sign in: ${c2s.error}.` };
   const t = c2s.tls;
@@ -12,7 +12,7 @@ export function xmppVerdict(x: XmppStatus): { state: "fault" | "attention"; summ
   if (x.s2s?.error) return { state: "attention", summary: `Other chat servers can't connect: ${x.s2s.error}.` };
   if (x.s2s?.tls && x.s2s.tls.status !== "ok" && x.s2s.tls.status !== "expiring") return { state: "attention", summary: `On the federation port: ${x.s2s.tls.message}` };
   if (t?.status === "expiring") return { state: "attention", summary: t.message };
-  for (const srv of [x.srv.client, x.srv.server]) if (srv && (srv.status === "mismatch" || srv.status === "error")) return { state: "attention", summary: srv.message };
+  if (opts.srv !== false) for (const srv of [x.srv.client, x.srv.server]) if (srv && (srv.status === "mismatch" || srv.status === "error")) return { state: "attention", summary: srv.message };
   if (x.web && !x.web.reachable) return { state: "attention", summary: `The chat server's web port (${x.web.port}) isn't answering, so web chat apps can't connect: ${x.web.error}.` };
   return null;
 }

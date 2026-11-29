@@ -1,3 +1,5 @@
+import { srvWants } from "./chat-srv";
+
 /**
  * The host ports a Quark install publishes. Sign-in, direct TLS, federation and the web side are
  * remapped on the host only (inside the container they stay standard); the call relay keeps the
@@ -42,21 +44,13 @@ export async function pickPortSet<T>(sets: readonly T[], conflicts: (set: T) => 
   return { ports: null, conflicts: first ?? [] };
 }
 
-export function srvRecords(domain: string, p: QuarkPorts): { name: string; port: number }[] {
-  return [
-    { name: `_xmpp-client._tcp.${domain}`, port: p.c2s },
-    { name: `_xmpps-client._tcp.${domain}`, port: p.tls },
-    { name: `_xmpp-server._tcp.${domain}`, port: p.s2s },
-  ];
-}
-
 export function alternatePortNotes(domain: string, p: QuarkPorts): string[] {
-  const srv = srvRecords(domain, p)
-    .map((r) => `${r.name} pointing at ${domain} port ${r.port}`)
+  const srv = srvWants(domain, { c2s: p.c2s, tls: p.tls, s2s: p.s2s })
+    .map((r) => `${r.name} pointing at ${r.target} port ${r.port}`)
     .join(", ");
   return [
-    `Another chat server already uses the standard chat ports, so Quark uses ${p.c2s} for chat apps, ${p.tls} for chat apps with TLS, ${p.s2s} for other chat servers, ${p.http} for its web side and ${p.turn} for calls.`,
-    `Chat apps and other servers only find those ports through DNS SRV records. Add these at your DNS provider: ${srv}.`,
+    `Another chat server already uses the standard chat ports, so Quark uses ${p.c2s} for chat apps, ${p.tls} for chat apps with TLS, ${p.s2s} for other chat servers and ${p.turn} for calls.`,
+    `Chat apps and other servers only find those ports through DNS SRV records: ${srv}. With Cloudflare connected, Gluon adds them.`,
     `On your router, forward TCP ${p.c2s}, ${p.tls} and ${p.s2s}, TCP and UDP ${p.turn}, and UDP ${p.relayMin}-${p.relayMax} to this server.`,
   ];
 }

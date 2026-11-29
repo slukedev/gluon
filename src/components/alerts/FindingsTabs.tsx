@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import { FindingRecords } from "@/components/chat/SrvRecords";
 import type { Finding } from "@/server/findings";
 import { api, useApi } from "@/lib/client/api";
 import { useFormat } from "@/components/PrefsProvider";
@@ -82,6 +83,7 @@ function FindingList({
             <div className={s.findingText}>
               <p className={s.findingTitle}>{f.title}</p>
               {f.cause && <p className={s.findingCause}>{f.cause}</p>}
+              <FindingRecords finding={f} />
               <p className={s.findingMeta}>
                 {done ? (
                   <span className={s.settledNote}>Done. Confirming on the next check.</span>

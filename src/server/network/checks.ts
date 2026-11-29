@@ -133,7 +133,8 @@ registerCheck("network-status", 120_000, async () => {
 
     // Debounced like the backend: one failed handshake isn't news.
     if (r.xmpp) {
-      const verdict = xmppVerdict(r.xmpp);
+      // DNS records have a finding of their own, with the records to add (chat/srv-check).
+      const verdict = xmppVerdict(r.xmpp, { srv: false });
       const key = `xmpp:${r.id}`;
       if (verdict) failures.set(key, (failures.get(key) ?? 0) + 1);
       else failures.delete(key);

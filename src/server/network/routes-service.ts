@@ -90,7 +90,7 @@ interface Where {
   zone: string;
 }
 
-async function save(user: User, where: Where, rev: string, raw: { routes: unknown[]; fallback?: RoutesConfig["fallback"] }, reason: string, action: string, summaryPrefix: string, uploads: CertUploads = {}): Promise<RoutesSaveResponse> {
+async function save(user: User | null, where: Where, rev: string, raw: { routes: unknown[]; fallback?: RoutesConfig["fallback"] }, reason: string, action: string, summaryPrefix: string, uploads: CertUploads = {}): Promise<RoutesSaveResponse> {
   return serial(async () => {
     // Renders certificate lines with the folder Caddy really sees, before comparing or loading.
     const caddy = await caddySide();
@@ -170,12 +170,28 @@ export async function reassignRouteApp(user: User, where: Where, from: string, t
   return ids.length + (fallback ? 1 : 0);
 }
 
+/**
+ * For Gluon's own repairs, with no one signed in: recorded as Gluon's doing. Raced saves are tried
+ * once more on the fresh routes, like saveSiteRoutes.
+ */
+export async function saveRoutesAsGluon(change: (routes: RoutesConfig["routes"]) => RoutesConfig["routes"], summary: string): Promise<RoutesSaveResponse> {
+  for (let attempt = 0; ; attempt++) {
+    const current = currentConfig();
+    try {
+      return await save(null, { ip: "", zone: "" }, configRev(current), { routes: change(current.routes), fallback: current.fallback }, "Repaired by Gluon", "network.routes.repair", summary);
+    } catch (e) {
+      if (attempt === 0 && e instanceof AppError && e.code === "stale") continue;
+      throw e;
+    }
+  }
+}
+
 /** The web side is BOSH, WebSocket and file sharing; null turns it off. */
 export async function setChatWebPort(user: User, where: Where, routeId: string, port: number | null): Promise<RoutesSaveResponse> {
   const current = currentConfig();
   const r = current.routes.find((x) => x.id === routeId);
   if (!r || r.type !== "subdomain" || !r.xmpp) throw new AppError("not_found", "That chat address doesn't exist (any more).", 404);
-  const routes = current.routes.map((x) => (x.id === routeId && x.type === "subdomain" && x.xmpp ? { ...x, xmpp: { ...x.xmpp, http_port: port } } : x));
+  const routes = current.routes.map((x) => (x.id === routeId && x.type === "subdomain" && x.xmpp ? { ...x, xmpp: { ...x.xmpp, http_port: port, ...(port === null ? { http_host: null } : {}) } } : x));
   return save(user, where, configRev(current), { routes, fallback: current.fallback }, `Chat web port changed by ${user.username} in Gluon`, "network.routes.save", port ? `Sent ${r.host}'s web side to port ${port}` : `Turned off ${r.host}'s web side`);
 }
 

@@ -46,6 +46,30 @@ export interface RawRecord {
   ttl: number;
   priority: number | null;
   comment: string | null;
+  /** SRV records only: what they point at. */
+  srv: SrvData | null;
+}
+
+export interface SrvData {
+  priority: number;
+  weight: number;
+  port: number;
+  target: string;
+}
+
+/** Cloudflare lists an SRV record's parts in `data`, and as "weight port target" in `content` too. */
+export function srvDataOf(r: { type: string; content?: string; priority?: number | null; data?: unknown }): SrvData | null {
+  if (r.type !== "SRV") return null;
+  const d = (r.data ?? null) as Partial<Record<keyof SrvData, unknown>> | null;
+  const num = (v: unknown) => (typeof v === "number" && Number.isInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : null);
+  if (d && num(d.port) !== null && typeof d.target === "string") {
+    return { priority: num(d.priority) ?? r.priority ?? 0, weight: num(d.weight) ?? 0, port: num(d.port)!, target: d.target.replace(/\.$/, "").toLowerCase() || "." };
+  }
+  const parts = (r.content ?? "").trim().split(/\s+/);
+  // Some listings put the priority in content as well.
+  const [w, port, target] = parts.length >= 4 ? parts.slice(1) : parts;
+  if (num(w) === null || num(port) === null || !target) return null;
+  return { priority: r.priority ?? (parts.length >= 4 ? num(parts[0]) ?? 0 : 0), weight: num(w)!, port: num(port)!, target: target.replace(/\.$/, "").toLowerCase() || "." };
 }
 
 export interface RecordBody {
@@ -110,8 +134,8 @@ export class Cloudflare {
   }
 
   async allRecords(zoneId: string): Promise<RawRecord[]> {
-    const raw = await this.pages<{ id: string; name: string; type: string; content: string; proxied?: boolean; proxiable?: boolean; ttl?: number; priority?: number; comment?: string | null }>(`/zones/${zoneId}/dns_records`, 500);
-    return raw.map((r) => ({ id: r.id, name: r.name, type: r.type, content: r.content, proxied: !!r.proxied, proxiable: !!r.proxiable, ttl: r.ttl ?? 1, priority: r.priority ?? null, comment: r.comment ?? null }));
+    const raw = await this.pages<{ id: string; name: string; type: string; content: string; proxied?: boolean; proxiable?: boolean; ttl?: number; priority?: number; comment?: string | null; data?: unknown }>(`/zones/${zoneId}/dns_records`, 500);
+    return raw.map((r) => ({ id: r.id, name: r.name, type: r.type, content: r.content, proxied: !!r.proxied, proxiable: !!r.proxiable, ttl: r.ttl ?? 1, priority: r.priority ?? null, comment: r.comment ?? null, srv: srvDataOf(r) }));
   }
 
   async putRecord(zoneId: string, id: string | null, body: RecordBody): Promise<void> {
@@ -125,6 +149,13 @@ export class Cloudflare {
 
   async updateRecord(zoneId: string, id: string, name: string, r: DnsRecordT, comment: string): Promise<void> {
     await this.call("PUT", `/zones/${zoneId}/dns_records/${id}`, { type: r.type, name, content: r.content, proxied: r.proxied, ttl: 1, comment });
+  }
+
+  /** Creates the SRV record, or rewrites record `id` to say this. */
+  async putSrv(zoneId: string, id: string | null, name: string, d: SrvData, comment: string): Promise<void> {
+    const body = { type: "SRV", name, ttl: 1, comment, data: { priority: d.priority, weight: d.weight, port: d.port, target: d.target } };
+    if (id) await this.call("PUT", `/zones/${zoneId}/dns_records/${id}`, body);
+    else await this.call("POST", `/zones/${zoneId}/dns_records`, body);
   }
 
   async deleteRecord(zoneId: string, id: string): Promise<void> {

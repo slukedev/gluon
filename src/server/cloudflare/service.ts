@@ -10,12 +10,13 @@ import { tryReadConfig, type RoutesConfig } from "../caddy/routes";
 import { lookupPublicIpv4 } from "../network/probes";
 import { hostGlobalIpv6, invalidateStatus } from "../network/status";
 import type { User } from "../auth/users";
-import type { CloudflareStatus, CloudflareZoneT, DnsRecordFull, DnsRecordInput, DnsZoneView, ManagedName, TokenCheck } from "@/lib/cloudflare-types";
+import type { CloudflareStatus, CloudflareZoneT, DnsRecordFull, DnsRecordInput, DnsZoneView, ManagedName, SrvSyncName, TokenCheck } from "@/lib/cloudflare-types";
 import { edgeCovered } from "@/lib/cloudflare-types";
 import { Cloudflare, CloudflareError } from "./api";
 import { ddnsNamesOf, handoff } from "./handoff";
 import { inZone, MARK, plan, type ExistingRecord, type PlanInput, type PlanRoute } from "./plan";
 import { RecordError, toBody } from "./records";
+import { planSrv, routeSrvWants } from "./srv-plan";
 
 /**
  * While an older cloudflare-ddns still runs, Gluon leaves the names it writes alone: two updaters on
@@ -286,6 +287,8 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
     const [ipv4, games, ddns] = await Promise.all([lookupPublicIpv4(4 * 60_000), gameAddresses(), ddnsStatus(true).catch(() => null)]);
     const ipv6 = c.ipv6 ? (hostGlobalIpv6()[0] ?? null) : null;
     const routes = routesFor(cfg);
+    const chatSrv = routeSrvWants(cfg.routes);
+    const srv: NonNullable<CloudflareStatus["sync"]["srv"]> = [];
     // Names a running cloudflare-ddns still writes. If Docker doesn't answer, it may well still be
     // running, so Gluon keeps holding off on the names it last deferred.
     let defer: string[];
@@ -309,12 +312,15 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
       const myGames = (games ?? []).filter((x) => owns(x.host));
       const myKept = c.kept.filter((k) => owns(k.name.replace(/^\*\./, "")));
       const input: PlanInput = { zone: z.name, baseDomain: owns(cfg.base_domain) ? cfg.base_domain : "", routes: mine, ipv4, ipv6, proxy: c.proxied, games: myGames, kept: myKept, defer, partial: games === null };
-      const wantsHere = !!input.baseDomain || mine.some((r) => r.enabled) || myGames.length > 0 || myKept.length > 0;
+      const mySrv = chatSrv.filter((w) => owns(w.name.replace(/^_[^.]+\._tcp\./, "")));
+      const wantsHere = !!input.baseDomain || mine.some((r) => r.enabled) || myGames.length > 0 || myKept.length > 0 || mySrv.length > 0;
       // Only domains with addresses in them, or where Gluon left records it may need to remove.
       if (!wantsHere && !c.touched.includes(z.id)) continue;
       let existing: ExistingRecord[];
+      let raw: Awaited<ReturnType<Cloudflare["allRecords"]>>;
       try {
-        existing = await cf.records(z.id);
+        raw = await cf.allRecords(z.id);
+        existing = raw.map((r) => ({ id: r.id, name: r.name, type: r.type, content: r.content, proxied: r.proxied, comment: r.comment }));
       } catch (e) {
         problems.push(`${z.name}: ${e instanceof AppError ? e.message : "Couldn't read its records."}`);
         if (e instanceof CloudflareError && (e.cfStatus === 401 || e.cfStatus === 403) && z.id === c.zone.id) break;
@@ -351,6 +357,27 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
           if (e instanceof CloudflareError && (e.cfStatus === 401 || e.cfStatus === 403)) break;
         }
       }
+      // Chat domains on other ports: apps only find them through SRV records.
+      const sp = planSrv(mySrv, raw.filter((r) => r.type === "SRV").map((r) => ({ id: r.id, name: r.name, comment: r.comment, srv: r.srv })), c.adopted);
+      const srvFailed = new Map<string, string>();
+      for (const a of sp.actions) {
+        if (srvFailed.has(a.name)) continue;
+        try {
+          if (a.op === "delete") await cf.deleteRecord(z.id, a.id);
+          else await cf.putSrv(z.id, a.op === "update" ? a.id : null, a.name, a.data, MARK);
+          changed++;
+          if (a.op !== "delete") touchedNow.add(z.id);
+        } catch (e) {
+          srvFailed.set(a.name, e instanceof AppError ? e.message : "Cloudflare refused the change.");
+          if (e instanceof CloudflareError && (e.cfStatus === 401 || e.cfStatus === 403)) break;
+        }
+      }
+      for (const n of sp.names) {
+        if (n.state === "skip") continue;
+        const err = srvFailed.get(n.name);
+        srv.push({ name: n.name, zone: z.name, state: err ? "error" : n.state === "change" ? "changed" : n.state, message: err ?? (n.state === "conflict" ? `Records Gluon didn't make are at ${n.name}. Change or remove them in Cloudflare, and Gluon adds its own.` : null) });
+      }
+
       // Names whose records already say exactly what Gluon would write (left by an older updater, say):
       // take them over, so the next address change is followed instead of turning into a conflict.
       const foreign = (name: string) => existing.some((r) => norm(r.name) === name && r.comment !== MARK && ["A", "AAAA", "CNAME"].includes(r.type));
@@ -382,9 +409,9 @@ async function syncNow(): Promise<CloudflareStatus["sync"]> {
       });
     }
     if (games === null) problems.push("Couldn't read mc-router's Minecraft addresses, so no records were removed this time.");
-    const ok = !failed.size && !problems.length && !names.some((n) => n.state === "conflict");
+    const ok = !failed.size && !problems.length && !names.some((n) => n.state === "conflict") && !srv.some((n) => n.state === "conflict" || n.state === "error");
     if (changed) invalidateStatus();
-    s.last = { at: Date.now(), running: false, ok, ipv4, ipv6, names, covered, readOnly, problems };
+    s.last = { at: Date.now(), running: false, ok, ipv4, ipv6, names, covered, readOnly, problems, srv };
     if (changed || failed.size) publish("cloudflare.sync", { ok });
     return s.last;
   } catch (e) {
@@ -480,4 +507,11 @@ export async function removeRecord(user: User, where: Where, key: string, id: st
   await cf.deleteRecord(zone.id, id);
   audit(user, { action: "cloudflare.dns", summary: `Removed the ${cur.type} record for ${norm(cur.name)}`, target: zone.name, detail: { type: cur.type, name: norm(cur.name) } }, where);
   return zoneRecords(zone.id);
+}
+
+/** For the chat DNS check: which domains Gluon writes, and how its last pass went for SRV records. */
+export function srvSyncState(): { connected: boolean; zones: CloudflareZoneT[]; at: number | null; srv: SrvSyncName[] | null } {
+  const c = connection();
+  const last = st().last;
+  return { connected: !!c, zones: c ? zonesOf(c) : [], at: last?.at ?? null, srv: last?.srv ?? null };
 }
