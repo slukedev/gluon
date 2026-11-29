@@ -140,6 +140,16 @@ export async function followCaddy(site: ChatSite, route: ChatRoute, deps: Pick<R
   return (await deps.trust(site, site.container, caddy.addresses).catch(() => null)) !== null;
 }
 
+/**
+ * Web chat turned on for a chat server already on Caddy's network: the address goes to the container
+ * and its trust follows Caddy straight away, so web chat works as soon as it's on.
+ */
+export async function webSideOnCaddy(site: ChatSite, route: ChatRoute, deps: Pick<RepairDeps, "caddy" | "ownCompose" | "trust" | "networksOf"> & { save: (xmpp: XmppSettings) => Promise<unknown> }): Promise<boolean> {
+  const xmpp: XmppSettings = { ...route.xmpp, http_port: QUARK_CONTAINER_PORTS.http, http_host: site.container.name };
+  await deps.save(xmpp);
+  return followCaddy(site, { ...route, xmpp }, deps);
+}
+
 export async function moveChatToProxy(site: ChatSite, route: ChatRoute, deps: RepairDeps, opts: { force?: boolean; tries?: number } = {}): Promise<RepairOutcome> {
   const tries = opts.tries ?? 5;
   if (route.xmpp.http_host) {

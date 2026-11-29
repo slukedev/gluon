@@ -13,8 +13,9 @@ import { toQuarkSettings } from "./quark-map";
 import { chatSnapshot, chatTarget, type ChatTarget } from "./backend";
 import { caddyNetwork, containerNetworks } from "./proxy";
 import { onNetwork } from "./proxy-net";
-import { QUARK_CONTAINER_PORTS } from "@/lib/chat-ports";
-import type { ChatSettings, ChatSnapshot } from "@/lib/chat-types";
+import { liveRepairDeps } from "./proxy-check";
+import { webSideOnCaddy } from "./proxy-repair";
+import type { ChatServerKind, ChatSettings, ChatSnapshot } from "@/lib/chat-types";
 
 export type Where = { ip: string; zone: string };
 
@@ -39,7 +40,7 @@ function publishedWebPort(t: { app: ChatTarget["app"]; id: string }): number | n
 }
 
 /** Point the chat domain's web address at the chat server's web port, for browser chat and uploads. */
-async function ensureWebSide(user: User, where: Where, t: { app: ChatTarget["app"]; id: string; name: string }, host: string): Promise<string | null> {
+async function ensureWebSide(user: User, where: Where, t: { app: ChatTarget["app"]; id: string; name: string }, kind: ChatServerKind, host: string): Promise<string | null> {
   const cfg = currentConfig();
   const r = cfg.routes.find((x) => x.type === "subdomain" && x.host === host && !!x.xmpp);
   if (!r || r.type !== "subdomain" || !r.xmpp) return `There's no chat address for ${host} on Network yet, so browsers and uploads can't reach the chat server. Add it in Network.`;
@@ -47,8 +48,11 @@ async function ensureWebSide(user: User, where: Where, t: { app: ChatTarget["app
   // On Caddy's network Caddy reaches the container by name, and nothing needs publishing.
   const caddy = await caddyNetwork();
   if (caddy && onNetwork(await containerNetworks(t.id).catch(() => null), caddy.network)) {
-    const routes = cfg.routes.map((x) => (x.id === r.id && x.type === "subdomain" && x.xmpp ? { ...x, xmpp: { ...x.xmpp, http_port: QUARK_CONTAINER_PORTS.http, http_host: t.name } } : x));
-    await saveRoutes(user, where, { rev: configRev(cfg), routes, fallback: cfg.fallback });
+    const site = { appId: t.app.id, appName: t.app.name, kind, container: { id: t.id, name: t.name } };
+    await webSideOnCaddy(site, { ...r, xmpp: r.xmpp }, {
+      ...liveRepairDeps,
+      save: (xmpp) => saveRoutes(user, where, { rev: configRev(cfg), routes: cfg.routes.map((x) => (x.id === r.id && x.type === "subdomain" && x.xmpp ? { ...x, xmpp } : x)), fallback: cfg.fallback }),
+    });
     return null;
   }
   const port = publishedWebPort(t);
@@ -116,7 +120,7 @@ export async function applySettings(
     }
     const notes: string[] = [];
     if (next.web || next.files.on) {
-      const why = await ensureWebSide(user, where, t, host);
+      const why = await ensureWebSide(user, where, t, "prosody", host);
       if (why) notes.push(why);
     }
     let restarted = false;
@@ -150,7 +154,7 @@ async function applyQuarkSettings(user: User, where: Where, t: QuarkTarget, appI
     const r = await setQuarkSettings(t, host, toQuarkSettings(next, h.settings, host));
     const notes = Array.isArray(r?.notes) ? r.notes.filter((n) => typeof n === "string" && n.trim()) : [];
     if (next.web || next.files.on) {
-      const why = await ensureWebSide(user, where, t, host);
+      const why = await ensureWebSide(user, where, t, "quark", host);
       if (why) notes.push(why);
     }
     audit(user, { action: "chat.settings", target: appId, summary: `Changed chat settings for ${host}`, detail: { host, settings: next, server: "quark" } }, where);

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { debounce, isCaddyEvent } from "./proxy-net";
 import type { FindingInput } from "../findings";
 import type { XmppSettings } from "../caddy/routes";
-import { followCaddy, moveChatToProxy, proxyFindingId, RETRY_AFTER_MS, webFinding, type ChatRoute, type ChatSite, type RepairDeps } from "./proxy-repair";
+import { followCaddy, moveChatToProxy, webSideOnCaddy, proxyFindingId, RETRY_AFTER_MS, webFinding, type ChatRoute, type ChatSite, type RepairDeps } from "./proxy-repair";
 import { boshBody, judgeBosh, judgeWs, readFrames, wsFrame, type WebChatResult } from "./web-probe";
 
 const CADDY = { network: "proxy", addresses: ["172.30.0.2"] };
@@ -328,5 +328,35 @@ describe("following Caddy when it's recreated", () => {
     address = "172.30.0.7";
     expect(await followCaddy(site, moved, w.deps)).toBe(true);
     expect(w.log).toEqual(["trust 172.30.0.2", "trust 172.30.0.2", "trust 172.30.0.7"]);
+  });
+});
+
+describe("turning web chat on for a chat server already on Caddy's network", () => {
+  it("points the address at the container and trusts Caddy straight away, not at the next pass", async () => {
+    const w = world({ networks: ["quark_default", "proxy"] });
+    const saved: XmppSettings[] = [];
+    const ok = await webSideOnCaddy(site, route({ http_port: null }), { ...w.deps, save: async (x) => void saved.push(x) });
+    expect(ok).toBe(true);
+    expect(saved).toEqual([{ ...route().xmpp, http_port: 5280, http_host: "quark-quark-1" }]);
+    expect(w.log).toEqual(["trust 172.30.0.2"]);
+    expect(w.state.toml).toContain('trusted_proxies = ["172.30.0.2"]');
+  });
+
+  it("does the same for Prosody, whose trust lives in Gluon's own file", async () => {
+    const w = world({ own: false, networks: ["prosody_default", "proxy"] });
+    const prosody: ChatSite = { appId: "prosody", appName: "Prosody", kind: "prosody", container: { id: "p1", name: "prosody-prosody-1" } };
+    const order: string[] = [];
+    const trust = w.deps.trust;
+    w.deps.trust = (s, t, list) => (order.push("trust"), trust(s, t, list));
+    expect(await webSideOnCaddy(prosody, route({ http_port: null }), { ...w.deps, save: async () => void order.push("save") })).toBe(true);
+    expect(order).toEqual(["save", "trust"]);
+  });
+
+  it("still saves the address when Quark's compose isn't Gluon's, leaving its quark.toml alone", async () => {
+    const w = world({ own: false, networks: ["quark_default", "proxy"] });
+    let saves = 0;
+    expect(await webSideOnCaddy(site, route({ http_port: null }), { ...w.deps, save: async () => void saves++ })).toBe(false);
+    expect(saves).toBe(1);
+    expect(w.log).toEqual([]);
   });
 });
