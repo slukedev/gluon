@@ -21,7 +21,7 @@ vi.mock("../events", () => ({ publish: () => undefined }));
 vi.mock("../audit", () => ({ systemEvent: (e: { summary: string }) => crashed.push(e.summary) }));
 vi.mock("../jobs", () => ({ onStart: () => undefined }));
 
-const { handleDockerEvent, recentDies } = await import("./events");
+const { handleDockerEvent, onDockerEvent, recentDies, recentDockerEvents } = await import("./events");
 
 let clock = Date.now() - 60_000;
 const ev = (id: string, name: string, action: string, attrs: Record<string, string> = {}) => {
@@ -71,5 +71,30 @@ describe("docker events", () => {
     // Removed straight away (--rm): nothing to restart.
     for (let i = 0; i < 4; i++) await ev("gone", "oneoff", "die", { exitCode: "0" });
     expect(recentDies("oneoff")).toBe(0);
+  });
+});
+
+describe("listening for one container's events", () => {
+  it("hands every event to listeners, and keeps network events out of the container bookkeeping", async () => {
+    const seen: string[] = [];
+    const stop = onDockerEvent((e) => seen.push(`${e.type} ${e.action} ${e.attrs.container ?? e.attrs.name ?? ""}`));
+    await handleDockerEvent(JSON.stringify({ Type: "network", Action: "connect", Actor: { ID: "net1", Attributes: { container: "caddy-id", name: "proxy", type: "bridge" } } }));
+    await handleDockerEvent(JSON.stringify({ Type: "container", Action: "start", Actor: { ID: "caddy-id", Attributes: { name: "caddy" } } }));
+    stop();
+    await handleDockerEvent(JSON.stringify({ Type: "container", Action: "start", Actor: { ID: "x", Attributes: { name: "other" } } }));
+    expect(seen).toEqual(["network connect caddy-id", "container start caddy"]);
+    expect(recentDockerEvents().some((e) => e.id === "net1")).toBe(false);
+  });
+
+  it("isn't stopped by a listener that throws", async () => {
+    const seen: string[] = [];
+    const a = onDockerEvent(() => {
+      throw new Error("boom");
+    });
+    const b = onDockerEvent((e) => seen.push(e.action));
+    await handleDockerEvent(JSON.stringify({ Type: "container", Action: "rename", Actor: { ID: "c", Attributes: { name: "caddy", oldName: "/caddy-old" } } }));
+    a();
+    b();
+    expect(seen).toEqual(["rename"]);
   });
 });

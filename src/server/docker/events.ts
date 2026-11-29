@@ -71,13 +71,29 @@ export function explainExit(code: number | null): string {
   }
 }
 
+/** Any Docker event as it arrived, for modules that react to one container or network. */
+export interface RawDockerEvent {
+  type: string;
+  action: string;
+  id: string;
+  attrs: Record<string, string>;
+}
+type G2 = typeof globalThis & { __gluonDockerListeners?: Set<(e: RawDockerEvent) => void> };
+const listeners = () => ((globalThis as G2).__gluonDockerListeners ??= new Set());
+
+/** Rides on Gluon's one event stream; returns the way to stop listening. Listeners must be quick. */
+export function onDockerEvent(fn: (e: RawDockerEvent) => void): () => void {
+  listeners().add(fn);
+  return () => listeners().delete(fn);
+}
+
 const INTERESTING = new Set(["start", "die", "oom", "health_status: unhealthy", "health_status: healthy", "kill", "stop", "restart", "destroy", "create", "pause", "unpause"]);
 
 async function follow() {
   let backoff = 1000;
   for (;;) {
     try {
-      const stream = (await docker().getEvents({ filters: { type: ["container"] } })) as NodeJS.ReadableStream;
+      const stream = (await docker().getEvents({ filters: { type: ["container", "network"] } })) as NodeJS.ReadableStream;
       backoff = 1000;
       await new Promise<void>((resolve) => {
         let buf = "";
@@ -129,13 +145,22 @@ export async function handleDockerEvent(line: string): Promise<void> {
 let pending: Promise<void> = Promise.resolve();
 
 function handle(line: string) {
-  let e: { Action?: string; Actor?: { ID?: string; Attributes?: Record<string, string> }; time?: number; timeNano?: number };
+  let e: { Type?: string; Action?: string; Actor?: { ID?: string; Attributes?: Record<string, string> }; time?: number; timeNano?: number };
   try {
     e = JSON.parse(line);
   } catch {
     return;
   }
   const action = e.Action ?? "";
+  const raw: RawDockerEvent = { type: e.Type ?? "container", action, id: e.Actor?.ID ?? "", attrs: e.Actor?.Attributes ?? {} };
+  for (const fn of listeners()) {
+    try {
+      fn(raw);
+    } catch {
+      /* one listener's mistake doesn't stop the stream */
+    }
+  }
+  if (raw.type !== "container") return;
   if (!INTERESTING.has(action) && !action.startsWith("health_status")) return;
   const attrs = e.Actor?.Attributes ?? {};
   const ev: DockerEvent = {
