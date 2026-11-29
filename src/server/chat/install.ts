@@ -79,8 +79,8 @@ export async function startChatInstall(user: User, where: Where, a: ChatInstall)
   if (!DOMAIN_RE.test(a.domain)) throw new AppError("invalid", "Enter a domain like chat.example.com.", 400, { field: "domain" });
   const plan = await installPlan(a.domain, a.server);
   if (plan.conflicts.length) throw new AppError("ports_taken", `${plan.conflicts[0]} ${PORTS_NEEDED[a.server]}`, 409);
-  const proxy = a.server === "quark" && tryReadConfig() ? await caddyNetwork(0) : null;
-  const spec = chatRecipe(a.server === "quark" ? { ...a, ports: plan.ports ?? undefined, externalIp: await publicIpv4(), proxyNetwork: proxy?.network ?? null } : a);
+  const proxy = tryReadConfig() ? await caddyNetwork(0) : null;
+  const spec = chatRecipe(a.server === "quark" ? { ...a, ports: plan.ports ?? undefined, externalIp: await publicIpv4(), proxyNetwork: proxy?.network ?? null } : { ...a, proxyNetwork: proxy?.network ?? null });
   return createDraft(user, where, { source: "compose", spec: { ...spec, details: { ...spec.details, slug: await freeSlug(a.server) } } });
 }
 
@@ -113,13 +113,13 @@ export async function finishChatInstall(user: User, where: Where, draftId: strin
   const settings: ChatSettings = { ...a.settings, contact: a.settings.contact ?? `${a.username}@${a.domain}` };
   const password = newPassword();
   const quark = a.server === "quark" ? await setUpQuark(appId, a, settings, password, notes) : null;
-  const container = quark ? quark.name : await setUpProsody(appId, a, settings, password);
+  const chat = quark ?? (await setUpProsody(appId, a, settings, password));
 
   // Quark may have got the alternate ports; read them back from what the container publishes.
   const ports = a.server === "quark" ? await installedQuarkPorts(appId) : null;
   if (ports && !isStandardPorts(ports)) notes.push(...alternatePortNotes(a.domain, ports));
 
-  const routeAdded = await publishChatDomain(user, where, appId, a, settings, container, ports, quark?.proxied ?? false, notes);
+  const routeAdded = await publishChatDomain(user, where, appId, a, settings, chat.name, ports, chat.proxied, notes);
   audit(user, { action: "chat.install", target: appId, summary: `Set up a ${a.server === "quark" ? "Quark" : "Prosody"} chat server for ${a.domain} with ${a.username}@${a.domain} as admin` }, where);
   return { appId, jid: `${a.username}@${a.domain}`, password, routeAdded, notes };
 }
@@ -168,13 +168,16 @@ async function installedQuarkPorts(appId: string): Promise<QuarkPorts> {
   return quarkPortsFrom(c?.ports ?? []);
 }
 
-async function setUpProsody(appId: string, a: ChatInstall, settings: ChatSettings, password: string): Promise<string> {
+async function setUpProsody(appId: string, a: ChatInstall, settings: ChatSettings, password: string): Promise<{ name: string; proxied: boolean }> {
   // Settings first, straight into the app's conf.d, then one restart picks them up. A retry
   // rewrites them, so a bad file from an earlier attempt can't keep Prosody down.
   const app = await getApp(appId);
   const container = app?.containers.find((c) => /prosody/i.test(c.image));
   if (!app?.workingDir || !container) throw new AppError("not_ready", "Can't find the chat server's folder.", 409);
-  writeConfd(path.posix.join(app.workingDir, "data", "conf.d"), settings, { host: a.domain, publicBase: getSetting("publicHost").trim() ? publicBaseUrl() : null });
+  // On Caddy's network Prosody trusts Caddy alone to say a request was HTTPS.
+  const caddy = await caddyNetwork(0);
+  const proxied = !!caddy && onNetwork(await containerNetworks(container.id).catch(() => null), caddy.network);
+  writeConfd(path.posix.join(app.workingDir, "data", "conf.d"), settings, { host: a.domain, publicBase: getSetting("publicHost").trim() ? publicBaseUrl() : null, proxies: proxied ? caddy!.addresses : null });
   await docker().getContainer(container.id).restart({ t: 10 });
   invalidateApps();
   const t2 = await until("Prosody starting", async () => {
@@ -191,7 +194,7 @@ async function setUpProsody(appId: string, a: ChatInstall, settings: ChatSetting
     if (!/already an account/i.test((e as Error).message)) throw e;
     await updateAccount(t2, { host: a.domain, user: a.username, password, signOut: true });
   }
-  return t2.name;
+  return { name: t2.name, proxied };
 }
 
 async function publishChatDomain(user: User, where: Where, appId: string, a: ChatInstall, settings: ChatSettings, container: string, ports: QuarkPorts | null, proxied: boolean, notes: string[]): Promise<boolean> {

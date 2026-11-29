@@ -27,15 +27,34 @@ export interface ChatInstall {
   /** Quark only: the server's public IPv4, which its call relay advertises. Left out when unknown. */
   externalIp?: string | null;
   /**
-   * Quark only: Caddy's Docker network. Quark joins it and Caddy reaches the web side by name, so
-   * no web port is published on the host. Without one the web port is published as before.
+   * Caddy's Docker network. The chat server joins it and Caddy reaches the web side by name, so no
+   * web port is published on the host. Without one the web port is published as before.
    */
   proxyNetwork?: string | null;
 }
 
 /** The first line of the compose Gluon writes for Quark, which is how Gluon knows the file is its own. */
 export const QUARK_COMPOSE_HEADER = "# Quark, the chat (XMPP) server, set up by Gluon.";
+export const PROSODY_COMPOSE_HEADER = "# Prosody, the chat (XMPP) server, set up by Gluon.";
 const NETWORK_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const proxyOf = (a: Pick<ChatInstall, "proxyNetwork">) => (a.proxyNetwork && NETWORK_RE.test(a.proxyNetwork) ? a.proxyNetwork : null);
+
+/** The service joining Caddy's network, and the network declared as one that already exists. */
+function proxyBlocks(proxy: string | null): { service: string; top: string } {
+  if (!proxy) return { service: "", top: "" };
+  return {
+    service: `
+    # Caddy reaches the web side (chat in a browser, file uploads, invite pages) on its own
+    # network, so the chat server sees Caddy's address and nothing publishes that port on the host.
+    networks:
+      - default
+      - ${proxy}`,
+    top: `networks:
+  ${proxy}:
+    external: true
+`,
+  };
+}
 
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
@@ -58,7 +77,14 @@ export function installSettings(domain: string, s: Partial<ChatSettings> = {}): 
 }
 
 export function prosodyRecipe(a: ChatInstall): AppSpec {
-  const compose = `# Prosody, the chat (XMPP) server, set up by Gluon.
+  const proxy = proxyOf(a);
+  const net = proxyBlocks(proxy);
+  const web = proxy
+    ? ""
+    : `
+      # Web chat and file uploads, reached through Caddy at https://${a.domain}.
+      - "5280:5280"`;
+  const compose = `${PROSODY_COMPOSE_HEADER}
 # Settings live in data/conf.d: gluon.cfg.lua is written by Gluon (Apps, Prosody, Chat server)
 # and read after the image's own config; custom.lua is yours and is read last.
 services:
@@ -73,14 +99,12 @@ services:
       # Chat apps sign in here.
       - "5222:5222"
       # Other chat servers (federation).
-      - "5269:5269"
-      # Web chat and file uploads, reached through Caddy at https://${a.domain}.
-      - "5280:5280"
+      - "5269:5269"${web}${net.service}
     volumes:
       - \${APP_DATA_DIR}/data/conf.d:/etc/prosody/conf.d
       - \${APP_DATA_DIR}/data/certs:/etc/prosody/certs
       - \${APP_DATA_DIR}/data/prosody:/var/lib/prosody
-`;
+${net.top}`;
   return {
     details: {
       name: "Prosody",
@@ -123,26 +147,13 @@ export function quarkRecipe(a: ChatInstall): AppSpec {
     ...publicPort("QUARK_PUBLIC_C2S_TLS_PORT", p.tls, c.tls),
     ...publicPort("QUARK_PUBLIC_S2S_PORT", p.s2s, c.s2s),
   ].join("\n");
-  const proxy = a.proxyNetwork && NETWORK_RE.test(a.proxyNetwork) ? a.proxyNetwork : null;
+  const proxy = proxyOf(a);
   const web = proxy
     ? ""
     : `
       # Web chat, file uploads and invite pages, reached through Caddy at https://${a.domain}.
       - "${p.http}:${c.http}"`;
-  const networks = proxy
-    ? `
-    # Caddy reaches the web side (chat in a browser, file uploads, invite pages) on its own
-    # network, so Quark sees Caddy's address and nothing publishes that port on the host.
-    networks:
-      - default
-      - ${proxy}`
-    : "";
-  const topNetworks = proxy
-    ? `networks:
-  ${proxy}:
-    external: true
-`
-    : "";
+  const { service: networks, top: topNetworks } = proxyBlocks(proxy);
   const compose = `${QUARK_COMPOSE_HEADER}
 # Its config file is data/config/quark.toml. Gluon changes settings through Quark itself
 # (Apps, Quark, Chat server), and every change applies straight away.

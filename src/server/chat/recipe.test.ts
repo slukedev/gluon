@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chatServerOf, serviceKind } from "@/lib/service-kind";
 import { installBody, toInstall } from "./install-schema";
-import { chatRecipe, chatXmpp, installSettings, QUARK_COMPOSE_HEADER, QUARK_IMAGE, quarkRecipe } from "./recipe";
+import { chatRecipe, chatXmpp, installSettings, PROSODY_COMPOSE_HEADER, prosodyRecipe, QUARK_COMPOSE_HEADER, QUARK_IMAGE, quarkRecipe } from "./recipe";
 import { attachToProxy, publishesWebPort } from "./quark-compose";
 import { sameList, trustedProxiesIn, withTrustedProxies } from "./quark-toml";
 import { onNetwork, pickCaddyNetwork } from "./proxy-net";
@@ -273,5 +273,36 @@ describe("Caddy's network", () => {
     expect(onNetwork({ quark_default: {}, proxy: {} }, "proxy")).toBe(true);
     expect(onNetwork({ quark_default: {} }, "proxy")).toBe(false);
     expect(onNetwork(null, "proxy")).toBe(false);
+  });
+});
+
+describe("Prosody on Caddy's network", () => {
+  const p = { ...install, server: "prosody" as const };
+  const parsed = (compose: string) => {
+    const doc = parseCompose(compose);
+    if (!doc.ok) throw new Error("bad compose");
+    return { svc: readServices(doc.doc)[0]!, js: doc.doc.toJS() };
+  };
+
+  it("joins Caddy's network and publishes no web port, under the header Gluon knows it by", () => {
+    const { compose } = prosodyRecipe({ ...p, proxyNetwork: "proxy" });
+    expect(compose.split("\n")[0]).toBe(PROSODY_COMPOSE_HEADER);
+    const { svc, js } = parsed(compose);
+    expect(svc.ports.map((x) => x.container)).toEqual([5222, 5269]);
+    expect(svc.networks).toEqual(["default", "proxy"]);
+    expect(js.networks).toEqual({ proxy: { external: true } });
+  });
+
+  it("publishes 5280 as before without one", () => {
+    const { svc, js } = parsed(prosodyRecipe(p).compose);
+    expect(svc.ports.map((x) => x.container)).toEqual([5222, 5269, 5280]);
+    expect(js.networks).toBeUndefined();
+  });
+
+  it("can be moved later like Quark: the web port goes, the rest stays", () => {
+    const out = attachToProxy(prosodyRecipe(p).compose, "proxy")!;
+    expect(out.service).toBe("prosody");
+    expect(publishesWebPort(out.text)).toBe(false);
+    expect(out.text).toContain("PROSODY_S2S_SECURE_AUTH");
   });
 });

@@ -9,7 +9,7 @@ import { sameList, trustedProxiesIn, withTrustedProxies } from "./quark-toml";
 import { quarkCtl } from "./quark";
 import { probeWebChat, type WebChatResult } from "./web-probe";
 
-type G = typeof globalThis & { __gluonCaddyNet?: { at: number; value: CaddyNet | null } };
+type G = typeof globalThis & { __gluonCaddyNet?: { at: number; value: CaddyNet | null; id: string | null } };
 const g = globalThis as G;
 
 /** Caddy's network and its addresses there, read from Docker at most once a minute. */
@@ -17,15 +17,20 @@ export async function caddyNetwork(maxAgeMs = 60_000): Promise<CaddyNet | null> 
   const hit = g.__gluonCaddyNet;
   if (hit && Date.now() - hit.at < maxAgeMs) return hit.value;
   let value: CaddyNet | null = null;
+  let id: string | null = hit?.id ?? null;
   try {
     const info = await docker().getContainer(CADDY_CONTAINER).inspect();
     value = pickCaddyNetwork(info.NetworkSettings?.Networks as Record<string, NetworkEntry> | undefined);
+    id = info.Id ?? null;
   } catch {
     value = hit?.value ?? null;
   }
-  g.__gluonCaddyNet = { at: Date.now(), value };
+  g.__gluonCaddyNet = { at: Date.now(), value, id };
   return value;
 }
+
+/** Caddy's container as Gluon last saw it, for telling its Docker events apart. */
+export const caddyRef = () => ({ name: CADDY_CONTAINER, id: g.__gluonCaddyNet?.id ?? null });
 
 export async function containerNetworks(id: string): Promise<Record<string, NetworkEntry>> {
   const info = await docker().getContainer(id).inspect();

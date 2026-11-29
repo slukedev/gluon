@@ -71,6 +71,35 @@ export interface RenderContext {
    * folder.
    */
   customPath?: string;
+  /**
+   * Caddy's own addresses, once Prosody shares Caddy's network: then only those and loopback may say
+   * a request was HTTPS. Without them Caddy comes in through a published port from a Docker gateway,
+   * which only the old bridge-wide range lets through.
+   */
+  proxies?: string[] | null;
+}
+
+const LOOPBACK = ["127.0.0.1", "::1"];
+/** Every Docker bridge, gateways included: what a published port needs, and why Gluon moves off it. */
+export const BRIDGE_RANGE = "172.16.0.0/12";
+const PROXIES_RE = /^trusted_proxies\s*=\s*\{([^}\n]*)\}[^\n]*$/m;
+
+const proxiesLine = (caddy: string[] | null | undefined) => `trusted_proxies = { ${[...LOOPBACK, ...(caddy?.length ? caddy : [BRIDGE_RANGE])].map((a) => luaString(a)).join("; ")} }`;
+
+/** Caddy's addresses as Gluon wrote them into gluon.cfg.lua, or null while it still trusts the bridge range (or nothing). */
+export function caddyProxiesIn(text: string | null): string[] | null {
+  const m = text?.match(PROXIES_RE);
+  if (!m) return null;
+  const list = [...m[1]!.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]!);
+  if (list.includes(BRIDGE_RANGE)) return null;
+  const caddy = list.filter((a) => !LOOPBACK.includes(a));
+  return caddy.length ? caddy : null;
+}
+
+/** gluon.cfg.lua trusting only loopback and Caddy at `caddy`; null when it has no web side to trust anyone for. */
+export function withProsodyProxies(text: string, caddy: string[] | null): string | null {
+  if (!PROXIES_RE.test(text)) return null;
+  return text.replace(PROXIES_RE, proxiesLine(caddy));
 }
 
 const q = luaString;
@@ -135,11 +164,10 @@ export function renderGluonConfig(s: ChatSettings, ctx: RenderContext): string {
   }
   if (s.web || (s.files.on && !ctx.ownComponents.files)) {
     // Browsers and uploads reach the chat server through the chat domain's web address: Caddy
-    // holds the certificate and passes X-Forwarded-Proto. Only Docker's bridge networks (where
-    // Caddy's requests come from) are trusted to say a request was HTTPS, never the home network,
-    // so a device on the LAN talking plain HTTP to the web port can't sign in.
+    // holds the certificate and passes X-Forwarded-Proto. Only Caddy may say a request was HTTPS,
+    // never the home network, so a device on the LAN talking plain HTTP to the web port can't sign in.
     lines.push(`http_external_url = ${q(`https://${ctx.host}/`)}`);
-    lines.push('trusted_proxies = { "127.0.0.1"; "::1"; "172.16.0.0/12" }');
+    lines.push(proxiesLine(ctx.proxies));
     // Prosody 13 serves HTTP on loopback only, which inside a container nothing else can reach.
     lines.push('http_interfaces = { "*"; "::" }');
   }

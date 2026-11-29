@@ -36,3 +36,32 @@ export function pickCaddyNetwork(networks: Record<string, NetworkEntry> | null |
 
 /** The container joined `network`, by its Docker network settings. */
 export const onNetwork = (networks: Record<string, unknown> | null | undefined, network: string) => !!networks && Object.hasOwn(networks, network);
+
+export interface CaddyRef {
+  name: string;
+  /** Its container id when known; a recreated Caddy has a new one, which its start event announces. */
+  id: string | null;
+}
+
+/** Docker events that can change Caddy's address: it started (again), was renamed, or joined or left a network. */
+export function isCaddyEvent(e: { type: string; action: string; id: string; attrs: Record<string, string> }, caddy: CaddyRef): boolean {
+  if (e.type === "container") {
+    if (e.action === "rename") return e.attrs.name === caddy.name || (e.attrs.oldName ?? "").replace(/^\//, "") === caddy.name || (!!caddy.id && e.id === caddy.id);
+    return (e.action === "start" || e.action === "restart" || e.action === "unpause") && (e.attrs.name === caddy.name || (!!caddy.id && e.id === caddy.id));
+  }
+  if (e.type === "network") return (e.action === "connect" || e.action === "disconnect") && !!caddy.id && e.attrs.container === caddy.id;
+  return false;
+}
+
+/** Runs `fn` once things go quiet for `ms`: a recreated Caddy sends several events in a row. */
+export function debounce(fn: () => void, ms: number): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      fn();
+    }, ms);
+    timer.unref?.();
+  };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatSettings } from "@/lib/chat-types";
-import { type RenderContext, componentChange, durationDays, hasInclude, historyFrom, readGluonConfig, renderGluonConfig, signUpFrom, withInclude } from "./settings";
+import { type RenderContext, caddyProxiesIn, componentChange, durationDays, hasInclude, historyFrom, readGluonConfig, renderGluonConfig, signUpFrom, withInclude, withProsodyProxies } from "./settings";
 
 const base: ChatSettings = {
   signUp: "closed",
@@ -168,5 +168,38 @@ describe("componentChange", () => {
     expect(componentChange(base, { ...base, groups: { ...base.groups, whoCreates: "admins" } }, own)).toEqual([]);
     expect(componentChange(base, { ...base, web: true }, own)).toEqual(["web chat"]);
     expect(componentChange(base, { ...base, groups: { ...base.groups, on: true } }, { muc: "conference.chat.example.com", files: null })).toEqual([]);
+  });
+});
+
+describe("who Prosody trusts to say a request was HTTPS", () => {
+  const web = { files: { ...base.files, on: true } };
+
+  it("trusts loopback and Caddy's own address once Prosody shares Caddy's network, and never a range", () => {
+    const out = render(web, { proxies: ["172.30.0.2", "fd00:30::2"] });
+    expect(out).toMatch(/^trusted_proxies = \{ "127\.0\.0\.1"; "::1"; "172\.30\.0\.2"; "fd00:30::2" \}$/m);
+    expect(out).not.toContain("172.16.0.0/12");
+    expect(caddyProxiesIn(out)).toEqual(["172.30.0.2", "fd00:30::2"]);
+  });
+
+  it("keeps the bridge range only while Caddy still comes in through a published port", () => {
+    const out = render(web);
+    expect(out).toMatch(/^trusted_proxies = \{ "127\.0\.0\.1"; "::1"; "172\.16\.0\.0\/12" \}$/m);
+    expect(caddyProxiesIn(out)).toBeNull();
+    expect(caddyProxiesIn(null)).toBeNull();
+  });
+
+  it("rewrites only the trusted_proxies line, and follows Caddy to a new address", () => {
+    const before = render(web, { proxies: ["172.30.0.2"] });
+    const after = withProsodyProxies(before, ["172.30.0.9"])!;
+    expect(caddyProxiesIn(after)).toEqual(["172.30.0.9"]);
+    expect(after.replace(/^trusted_proxies.*$/m, "")).toBe(before.replace(/^trusted_proxies.*$/m, ""));
+    // Back to the published port's range (a move put back), and nothing to change with no web side.
+    expect(withProsodyProxies(after, null)).toContain('"172.16.0.0/12"');
+    expect(withProsodyProxies(render({ web: false, files: { ...base.files, on: false } }), ["172.30.0.2"])).toBeNull();
+  });
+
+  it("writes an address that can't break out of the Lua string", () => {
+    const out = render(web, { proxies: ['1.2.3.4" } os.execute("x'] });
+    expect(out).toContain('"1.2.3.4\\" } os.execute(\\"x"');
   });
 });

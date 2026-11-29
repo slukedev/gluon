@@ -1,20 +1,21 @@
 import { isMap, isSeq, parseDocument, YAMLMap, YAMLSeq } from "yaml";
 import { parsePortString, scalarText } from "@/lib/builder/compose";
-import { QUARK_IMAGE_RE } from "@/lib/service-kind";
+import { chatServerOf } from "@/lib/service-kind";
 import { QUARK_CONTAINER_PORTS } from "@/lib/chat-ports";
 
 /**
- * Moves a Quark compose file onto Caddy's network: the web port stops being published on the host
- * and the service joins `network`, declared as one that already exists. Everything else, comments
- * included, stays as it was. null when the file isn't shaped the way Gluon writes it (no single
- * Quark service, host networking, the network declared as the app's own), so it's left alone.
+ * Moves a chat server's compose file (Quark or Prosody) onto Caddy's network: the web port stops
+ * being published on the host and the service joins `network`, declared as one that already
+ * exists. Everything else, comments included, stays as it was. null when the file isn't shaped
+ * the way Gluon writes it (no single chat server, host networking, the network declared as the
+ * app's own), so it's left alone.
  */
 export function attachToProxy(text: string, network: string): { text: string; service: string; changed: boolean } | null {
   const doc = parseDocument(text, { keepSourceTokens: false });
   if (doc.errors.length) return null;
   const services = doc.get("services", true);
   if (!isMap(services)) return null;
-  const quark = services.items.filter((p) => isMap(p.value) && QUARK_IMAGE_RE.test(scalarText((p.value as YAMLMap).get("image", true)) ?? ""));
+  const quark = services.items.filter((p) => isMap(p.value) && !!chatServerOf(scalarText((p.value as YAMLMap).get("image", true)) ?? ""));
   if (quark.length !== 1) return null;
   const service = scalarText(quark[0]!.key) ?? "";
   const node = quark[0]!.value as YAMLMap;
@@ -79,7 +80,7 @@ export function publishesWebPort(text: string): boolean {
   const services = doc.get("services", true);
   if (!isMap(services)) return false;
   return services.items.some((p) => {
-    if (!isMap(p.value) || !QUARK_IMAGE_RE.test(scalarText(p.value.get("image", true)) ?? "")) return false;
+    if (!isMap(p.value) || !chatServerOf(scalarText(p.value.get("image", true)) ?? "")) return false;
     const ports = p.value.get("ports", true);
     return isSeq(ports) && ports.items.some((i) => {
       const s = scalarText(i);

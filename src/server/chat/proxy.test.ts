@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { debounce, isCaddyEvent } from "./proxy-net";
 import type { FindingInput } from "../findings";
 import type { XmppSettings } from "../caddy/routes";
-import { moveQuarkToProxy, proxyFindingId, RETRY_AFTER_MS, webFinding, type ChatRoute, type RepairDeps } from "./proxy-repair";
+import { followCaddy, moveChatToProxy, proxyFindingId, RETRY_AFTER_MS, webFinding, type ChatRoute, type ChatSite, type RepairDeps } from "./proxy-repair";
 import { boshBody, judgeBosh, judgeWs, readFrames, wsFrame, type WebChatResult } from "./web-probe";
 
 const CADDY = { network: "proxy", addresses: ["172.30.0.2"] };
@@ -59,8 +60,8 @@ function world(o: { own?: boolean; disk?: string; verify?: WebChatResult[]; cadd
       state.disk = content;
       return { ok: true, message: "Quark is running with the new configuration." };
     },
-    waitForQuark: async () => ({ id: "c1", name: "quark-quark-1" }),
-    trust: async (_t, list) => {
+    waitForServer: async () => ({ id: "c1", name: "quark-quark-1" }),
+    trust: async (_site, _t, list) => {
       log.push(`trust ${list.join(",")}`);
       if (o.trustFails) throw new Error("Quark didn't accept trusted_proxies on line 3");
       const before = state.toml;
@@ -68,7 +69,7 @@ function world(o: { own?: boolean; disk?: string; verify?: WebChatResult[]; cadd
       state.toml = `${before}\n[http]\ntrusted_proxies = ["${list.join('", "')}"]\n`;
       return before;
     },
-    restoreConfig: async (_t, text) => {
+    restoreConfig: async (_site, _t, text) => {
       log.push("config back");
       state.toml = text;
     },
@@ -80,7 +81,7 @@ function world(o: { own?: boolean; disk?: string; verify?: WebChatResult[]; cadd
       log.push("verify");
       return results.length > 1 ? results.shift()! : results[0]!;
     },
-    recordPublished: (_id, p, network) => {
+    recordPublished: (_site, p, network) => {
       state.recorded = { published: p, network };
     },
     lastFailure: () => o.failedAt ?? null,
@@ -92,12 +93,12 @@ function world(o: { own?: boolean; disk?: string; verify?: WebChatResult[]; cadd
   return { deps, log, findings, state };
 }
 
-const site = { appId: "quark", appName: "Quark", container: { id: "c1", name: "quark-quark-1" } };
+const site: ChatSite = { appId: "quark", appName: "Quark", kind: "quark", container: { id: "c1", name: "quark-quark-1" } };
 
 describe("moving a Gluon-installed Quark onto Caddy's network", () => {
   it("rewrites its own file, recreates Quark, trusts Caddy, points the address at the container and checks web chat", async () => {
     const w = world();
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "moved" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "moved" });
     expect(w.log).toEqual(["compose new", "trust 172.30.0.2", "route quark-quark-1:5280", "verify"]);
     expect(w.state.disk).not.toContain("5380:5280");
     expect(w.state.disk).toContain("- proxy");
@@ -109,13 +110,13 @@ describe("moving a Gluon-installed Quark onto Caddy's network", () => {
 
   it("gives Caddy a few tries to pick the new address up before calling it a failure", async () => {
     const w = world({ verify: [refused, refused, good] });
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "moved" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "moved" });
     expect(w.log.filter((l) => l === "verify")).toHaveLength(3);
   });
 
   it("puts the address, quark.toml and the compose file back when web chat doesn't answer, and says so", async () => {
     const w = world({ verify: [refused] });
-    const out = await moveQuarkToProxy(site, route(), w.deps, { tries: 2 });
+    const out = await moveChatToProxy(site, route(), w.deps, { tries: 2 });
     expect(out.kind).toBe("rolled-back");
     expect(w.log).toEqual(["compose new", "trust 172.30.0.2", "route quark-quark-1:5280", "verify", "verify", "route :5380", "config back", "compose old"]);
     expect(w.state.disk).toBe(published);
@@ -132,7 +133,7 @@ describe("moving a Gluon-installed Quark onto Caddy's network", () => {
 
   it("stops before touching anything else when Quark won't start on the network", async () => {
     const w = world({ up: false });
-    expect((await moveQuarkToProxy(site, route(), w.deps)).kind).toBe("rolled-back");
+    expect((await moveChatToProxy(site, route(), w.deps)).kind).toBe("rolled-back");
     expect(w.log).toEqual(["compose new"]);
     expect(w.state.disk).toBe(published);
     expect(w.findings.get(proxyFindingId("quark"))?.cause).toMatch(/^Quark didn't start on Caddy's network \(network proxy declared as external, but could not be found\)\./);
@@ -140,52 +141,98 @@ describe("moving a Gluon-installed Quark onto Caddy's network", () => {
 
   it("goes back when Quark came up without joining the network, or wouldn't take Caddy's address", async () => {
     const off = world({ networks: ["quark_default"] });
-    expect((await moveQuarkToProxy(site, route(), off.deps)).kind).toBe("rolled-back");
+    expect((await moveChatToProxy(site, route(), off.deps)).kind).toBe("rolled-back");
     expect(off.log).toEqual(["compose new", "compose old"]);
     const bad = world({ trustFails: true });
-    expect((await moveQuarkToProxy(site, route(), bad.deps)).kind).toBe("rolled-back");
+    expect((await moveChatToProxy(site, route(), bad.deps)).kind).toBe("rolled-back");
     expect(bad.log).toEqual(["compose new", "trust 172.30.0.2", "compose old"]);
     expect(bad.state.xmpp.http_host).toBeUndefined();
   });
 
   it("never edits a compose file Gluon didn't write, and explains the fix instead", async () => {
     const w = world({ own: false });
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "theirs" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "theirs" });
     expect(w.log).toEqual([]);
     const f = w.findings.get(proxyFindingId("quark"))!;
     expect(f.title).toBe("Web chat on chat.example.com goes through a published port");
     expect(f.cause).toBe(
-      'Caddy reaches Quark through port 5380 on the host, so it sees Docker\'s gateway instead of Caddy and can turn web chat down. In Quark\'s compose file, add the service to the proxy network, remove the 5380:5280 port, and set [http] trusted_proxies in quark.toml to "172.30.0.2"; Gluon then points the address at the container.',
+      'Caddy reaches Quark through port 5380 on the host, so it sees Docker\'s gateway instead of Caddy and can turn web chat down. In Quark\'s compose file, add the service to the proxy network, remove the 5380:5280 port, and set [http] trusted_proxies in quark.toml to "172.30.0.2". Gluon then points the address at the container.',
     );
   });
 
   it("treats its own file as the person's once they've edited it on disk", async () => {
     const w = world({ disk: published.replace("5322:5222", "5422:5222") });
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "theirs" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "theirs" });
     expect(w.log).toEqual([]);
   });
 
   it("waits a day after a move it had to put back, unless asked", async () => {
     const w = world({ failedAt: T0 - RETRY_AFTER_MS + 60_000 });
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "waiting" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "waiting" });
     expect(w.log).toEqual([]);
-    expect((await moveQuarkToProxy(site, route(), w.deps, { force: true })).kind).toBe("moved");
+    expect((await moveChatToProxy(site, route(), w.deps, { force: true })).kind).toBe("moved");
   });
 
   it("says what's missing when Caddy has no network of its own", async () => {
     const w = world({ caddy: null });
-    expect(await moveQuarkToProxy(site, route(), w.deps)).toEqual({ kind: "no-network" });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "no-network" });
     expect(w.log).toEqual([]);
     expect(w.findings.get(proxyFindingId("quark"))?.cause).toMatch(/Put Caddy on a Docker network of its own/);
   });
 
   it("once moved, only keeps Quark trusting Caddy's current address", async () => {
-    const w = world();
-    expect(await moveQuarkToProxy(site, route({ http_host: "quark-quark-1", http_port: 5280 }), w.deps)).toEqual({ kind: "already" });
+    const w = world({ networks: ["quark_default", "proxy"] });
+    expect(await moveChatToProxy(site, route({ http_host: "quark-quark-1", http_port: 5280 }), w.deps)).toEqual({ kind: "already" });
     expect(w.log).toEqual(["trust 172.30.0.2"]);
-    const theirs = world({ own: false });
-    await moveQuarkToProxy(site, route({ http_host: "quark-quark-1", http_port: 5280 }), theirs.deps);
+    const theirs = world({ own: false, networks: ["quark_default", "proxy"] });
+    await moveChatToProxy(site, route({ http_host: "quark-quark-1", http_port: 5280 }), theirs.deps);
     expect(theirs.log).toEqual([]);
+  });
+});
+
+describe("a chat server already on Caddy's network", () => {
+  it("points the address at it and trusts Caddy, without touching a compose file that isn't Gluon's", async () => {
+    const w = world({ own: false, networks: ["quark_default", "proxy"] });
+    expect(await moveChatToProxy(site, route(), w.deps)).toEqual({ kind: "joined" });
+    expect(w.log).toEqual(["trust 172.30.0.2", "route quark-quark-1:5280", "verify"]);
+    expect(w.findings.size).toBe(0);
+  });
+
+  it("puts the address and the trust setting back when web chat doesn't answer", async () => {
+    const w = world({ own: false, networks: ["quark_default", "proxy"], verify: [refused] });
+    expect((await moveChatToProxy(site, route(), w.deps, { tries: 1 })).kind).toBe("rolled-back");
+    expect(w.log).toEqual(["trust 172.30.0.2", "route quark-quark-1:5280", "verify", "route :5380", "config back"]);
+    expect(w.state.xmpp).toEqual(route().xmpp);
+    expect(w.findings.get(proxyFindingId("quark"))?.title).toBe("Couldn't send web chat to Quark on Caddy's network");
+  });
+});
+
+describe("Prosody", () => {
+  const prosody: ChatSite = { appId: "prosody", appName: "Prosody", kind: "prosody", container: { id: "p1", name: "prosody-prosody-1" } };
+
+  it("moves the same way, and the trust setting is handed the server it's for", async () => {
+    const w = world();
+    const kinds: string[] = [];
+    const trust = w.deps.trust;
+    w.deps.trust = (s, t, list) => (kinds.push(s.kind), trust(s, t, list));
+    expect(await moveChatToProxy(prosody, route(), w.deps)).toEqual({ kind: "moved" });
+    expect(kinds).toEqual(["prosody"]);
+  });
+
+  it("explains the fix in Prosody's terms for a compose file Gluon didn't write", async () => {
+    const w = world({ own: false });
+    await moveChatToProxy(prosody, route(), w.deps);
+    expect(w.findings.get(proxyFindingId("prosody"))?.cause).toBe(
+      'Caddy reaches Prosody through port 5380 on the host, so it sees Docker\'s gateway instead of Caddy and can turn web chat down. In Prosody\'s compose file, add the service to the proxy network and remove the 5380:5280 port. Gluon then points the address at the container and has Prosody trust only Caddy ("172.30.0.2").',
+    );
+  });
+
+  it("keeps following Caddy for Prosody even when the compose file isn't Gluon's, since gluon.cfg.lua is", async () => {
+    const w = world({ own: false, networks: ["prosody_default", "proxy"] });
+    expect(await followCaddy(prosody, route({ http_host: "prosody-prosody-1", http_port: 5280 }), w.deps)).toBe(true);
+    const off = world({ networks: ["prosody_default"] });
+    expect(await followCaddy(prosody, route({ http_host: "prosody-prosody-1", http_port: 5280 }), off.deps)).toBe(false);
+    expect(off.log).toEqual([]);
   });
 });
 
@@ -225,10 +272,61 @@ describe("web chat through Caddy", () => {
   });
 
   it("turns a refusal into a finding that says what Quark should trust", () => {
-    const f = webFinding(route({ http_host: "quark-quark-1", http_port: 5280 }), "quark", refused, ["172.30.0.2"]);
+    const f = webFinding(route({ http_host: "quark-quark-1", http_port: 5280 }), site, refused, ["172.30.0.2"]);
     expect(f).toMatchObject({ id: "chat.web:chat-1", title: "Web chat doesn't work on chat.example.com", remedy: { href: "/apps/quark?tab=chat" } });
     expect(f.cause).toBe("BOSH: The chat server ended the BOSH session straight away (policy-violation). Quark should trust Caddy (172.30.0.2) as its proxy; check [http] trusted_proxies in quark.toml.");
     const down = webFinding(route(), null, { ok: false, bosh: { ok: false, problem: "Caddy couldn't reach the chat server's web side (HTTP 502)." }, websocket: { ok: true, problem: null } }, ["172.30.0.2"]);
     expect(down.cause).toBe("BOSH: Caddy couldn't reach the chat server's web side (HTTP 502).");
+  });
+});
+
+describe("following Caddy when it's recreated", () => {
+  const caddy = { name: "caddy", id: "old-id" };
+  const ev = (type: string, action: string, id: string, attrs: Record<string, string>) => ({ type, action, id, attrs });
+
+  it("knows which Docker events can change Caddy's address", () => {
+    expect(isCaddyEvent(ev("container", "start", "new-id", { name: "caddy" }), caddy)).toBe(true);
+    expect(isCaddyEvent(ev("container", "restart", "old-id", { name: "caddy" }), caddy)).toBe(true);
+    expect(isCaddyEvent(ev("container", "rename", "x", { name: "caddy", oldName: "/caddy-new" }), caddy)).toBe(true);
+    expect(isCaddyEvent(ev("container", "rename", "x", { name: "proxy-caddy", oldName: "/caddy" }), caddy)).toBe(true);
+    expect(isCaddyEvent(ev("network", "connect", "net", { container: "old-id", name: "proxy" }), caddy)).toBe(true);
+    expect(isCaddyEvent(ev("network", "disconnect", "net", { container: "old-id", name: "proxy" }), caddy)).toBe(true);
+    // Everyone else's comings and goings, and Caddy's own that don't move it, are left alone.
+    expect(isCaddyEvent(ev("container", "start", "q", { name: "quark-quark-1" }), caddy)).toBe(false);
+    expect(isCaddyEvent(ev("network", "connect", "net", { container: "q", name: "proxy" }), caddy)).toBe(false);
+    expect(isCaddyEvent(ev("network", "connect", "net", { container: "old-id" }), { name: "caddy", id: null })).toBe(false);
+    expect(isCaddyEvent(ev("container", "die", "old-id", { name: "caddy" }), caddy)).toBe(false);
+  });
+
+  it("acts once, a few seconds after a burst of events, not once per event", () => {
+    vi.useFakeTimers();
+    try {
+      let runs = 0;
+      const soon = debounce(() => runs++, 3000);
+      const burst = [ev("container", "create", "new-id", { name: "caddy" }), ev("network", "connect", "net", { container: "new-id" }), ev("container", "start", "new-id", { name: "caddy" }), ev("container", "start", "q", { name: "quark-quark-1" })];
+      for (const e of burst) {
+        if (isCaddyEvent(e, caddy)) soon();
+        vi.advanceTimersByTime(500);
+      }
+      expect(runs).toBe(0);
+      vi.advanceTimersByTime(3000);
+      expect(runs).toBe(1);
+      vi.advanceTimersByTime(60_000);
+      expect(runs).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rewrites the trust setting when Caddy came back on a new address, and leaves it when it didn't move", async () => {
+    let address = "172.30.0.2";
+    const w = world({ networks: ["quark_default", "proxy"] });
+    w.deps.caddy = async () => ({ network: "proxy", addresses: [address] });
+    const moved = route({ http_host: "quark-quark-1", http_port: 5280 });
+    expect(await followCaddy(site, moved, w.deps)).toBe(true);
+    expect(await followCaddy(site, moved, w.deps)).toBe(false);
+    address = "172.30.0.7";
+    expect(await followCaddy(site, moved, w.deps)).toBe(true);
+    expect(w.log).toEqual(["trust 172.30.0.2", "trust 172.30.0.2", "trust 172.30.0.7"]);
   });
 });

@@ -12,7 +12,7 @@ import { execWithInput } from "./exec";
 import { XMPP_SENDER } from "../notify/xmpp-format";
 import { readTar, writeTar } from "../network/tarball";
 import { cleanLuaError, list, parseShellOutput, rawLine } from "./lua";
-import { CUSTOM_FILE, GLUON_CONFIG, MANAGED_MODULES, hasInclude, historyFrom, readGluonConfig, renderGluonConfig, signUpFrom, withInclude } from "./settings";
+import { CUSTOM_FILE, GLUON_CONFIG, MANAGED_MODULES, caddyProxiesIn, hasInclude, historyFrom, readGluonConfig, renderGluonConfig, signUpFrom, withInclude, withProsodyProxies } from "./settings";
 import { capabilities } from "./capabilities";
 import { clientName, roleOf } from "./names";
 import { PROSODY_IMAGE_RE } from "@/lib/service-kind";
@@ -688,7 +688,9 @@ export function writeSettings(snap: ChatSnapshot, host: ChatHostSnapshot, s: Cha
   const dir = path.posix.dirname(file);
   const confd = snap.config.layout === "confd";
   if (confd && !fs.existsSync(hostPath(file))) writeLike(file, CUSTOM_STARTER, path.posix.join(dir, GLUON_CONFIG));
-  const text = renderGluonConfig(s, { host: host.host, ownComponents: host.ownComponents, publicBase: snap.publicBase, layout: snap.config.layout, customPath: confd ? (snap.config.file ?? undefined) : undefined });
+  // Caddy's address, once Gluon set it, carries over every save.
+  const proxies = caddyProxiesIn(readOr(path.posix.join(dir, GLUON_CONFIG)));
+  const text = renderGluonConfig(s, { host: host.host, ownComponents: host.ownComponents, publicBase: snap.publicBase, layout: snap.config.layout, customPath: confd ? (snap.config.file ?? undefined) : undefined, proxies });
   writeLike(path.posix.join(dir, GLUON_CONFIG), text, confd && fs.existsSync(hostPath(path.posix.join(dir, GLUON_CONFIG))) ? path.posix.join(dir, GLUON_CONFIG) : file);
   if (confd) return;
   const main = readOr(file) ?? "";
@@ -733,12 +735,12 @@ export async function openSignUp(appId: string | undefined, host: string): Promi
  * Written straight to the app's folder before Prosody is up, so a broken earlier attempt can be put
  * right without Prosody's help.
  */
-export function writeConfd(confdOnHost: string, settings: ChatSettings, ctx: { host: string; publicBase: string | null }) {
+export function writeConfd(confdOnHost: string, settings: ChatSettings, ctx: { host: string; publicBase: string | null; proxies?: string[] | null }) {
   const custom = path.posix.join(confdOnHost, CUSTOM_CONFIG);
   const gluon = path.posix.join(confdOnHost, GLUON_CONFIG);
   fs.mkdirSync(hostPath(confdOnHost), { recursive: true });
   if (!fs.existsSync(hostPath(custom))) writeLike(custom, CUSTOM_STARTER, gluon);
-  writeLike(gluon, renderGluonConfig(settings, { host: ctx.host, ownComponents: { muc: null, files: null }, publicBase: ctx.publicBase, layout: "confd" }), gluon);
+  writeLike(gluon, renderGluonConfig(settings, { host: ctx.host, ownComponents: { muc: null, files: null }, publicBase: ctx.publicBase, layout: "confd", proxies: ctx.proxies }), gluon);
 }
 
 /** Put a private file (0600, owned by prosody) into the Prosody container, e.g. the call relay's secret. */
@@ -746,4 +748,34 @@ export async function putProsodyFile(t: ProsodyTarget, file: string, data: strin
   const o = await prosodyOwner(t);
   const tar = writeTar([{ name: path.posix.basename(file), data: Buffer.from(data), mode: 0o600, uid: o.uid, gid: o.gid }]);
   await docker().getContainer(t.id).putArchive(tar, { path: path.posix.dirname(file) });
+}
+
+/**
+ * Points gluon.cfg.lua's trusted_proxies at Caddy and has Prosody read it again; a file Prosody can't
+ * read goes straight back. Returns the text from before, or null when nothing needed changing.
+ */
+export async function trustProsodyProxies(appId: string, caddy: string[] | null): Promise<string | null> {
+  const [t, snap] = await Promise.all([prosodyFor(appId), chatSnapshot(appId)]);
+  if (!snap.config.hostPath) throw new AppError("config_unavailable", "Gluon can't reach Prosody's config folder.", 409);
+  const file = path.posix.join(path.posix.dirname(snap.config.hostPath), GLUON_CONFIG);
+  const before = readOr(file);
+  const next = before === null ? null : withProsodyProxies(before, caddy);
+  if (before === null || next === null || next === before) return null;
+  writeLike(file, next, file);
+  try {
+    await rereadConfig(t);
+  } catch (e) {
+    writeLike(file, before, file);
+    await rereadConfig(t).catch(() => undefined);
+    throw e;
+  }
+  return before;
+}
+
+/** Puts back the gluon.cfg.lua text trustProsodyProxies returned. */
+export async function restoreProsodyConfig(appId: string, text: string): Promise<void> {
+  const [t, snap] = await Promise.all([prosodyFor(appId), chatSnapshot(appId)]);
+  if (!snap.config.hostPath) return;
+  writeLike(path.posix.join(path.posix.dirname(snap.config.hostPath), GLUON_CONFIG), text, path.posix.join(path.posix.dirname(snap.config.hostPath), GLUON_CONFIG));
+  await rereadConfig(t);
 }
