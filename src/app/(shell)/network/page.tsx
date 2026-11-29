@@ -1,5 +1,6 @@
 import { requireAdmin } from "@/server/auth/session";
 import { routesResponse } from "@/server/network/routes-service";
+import { glance } from "@/server/router/monitor";
 import { NetworkView, type Landing } from "@/components/network/NetworkView";
 import type { HopId } from "@/components/network/model";
 import { Seeded } from "@/lib/client/seed";
@@ -27,6 +28,6 @@ export default async function NetworkPage({ searchParams }: { searchParams: Prom
   const at = Date.now();
   await requireAdmin();
   // Best effort: if routes.json can't be read the client shows why (and retries).
-  const [sp, initial] = await Promise.all([searchParams, routesResponse().catch(() => null)]);
-  return <Seeded at={at}><NetworkView initial={initial} landing={landing(sp)} /></Seeded>;
+  const [sp, initial, router] = await Promise.all([searchParams, routesResponse().catch(() => null), glance({ admin: true }).catch(() => null)]);
+  return <Seeded at={at}><NetworkView initial={initial} landing={landing(sp)} router={router} /></Seeded>;
 }

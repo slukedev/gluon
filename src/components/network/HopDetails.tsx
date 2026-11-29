@@ -112,7 +112,7 @@ export function DnsDetails({ status, statusError, onRecheck, checking }: { statu
   );
 }
 
-export function RouterDetails({ status, ddns, ddnsError, cf }: { status: NetworkStatus | undefined; ddns: DdnsStatus | undefined; ddnsError: string | null; cf?: CloudflareStatus }) {
+export function RouterDetails({ status, ddns, ddnsError, cf, routerPage }: { status: NetworkStatus | undefined; ddns: DdnsStatus | undefined; ddnsError: string | null; cf?: CloudflareStatus; routerPage: boolean }) {
   const fmt = useFormat();
   const d = ddns;
   const gluon = gluonUpdater(cf);
@@ -121,9 +121,11 @@ export function RouterDetails({ status, ddns, ddnsError, cf }: { status: Network
     <div className={s.hopBody}>
       <div className={s.hopIntro}>
         <p className={s.hopLead}>Your home&rsquo;s internet address can change; an updater keeps DNS pointing at it.</p>
-        <LinkButton size="sm" href="/network/router" iconEnd={<NavArrowRight />}>
-          Open the router page
-        </LinkButton>
+        {routerPage && (
+          <LinkButton size="sm" href="/network/router" iconEnd={<NavArrowRight />}>
+            Open the router page
+          </LinkButton>
+        )}
       </div>
       {gluon && (
         <p className={s.hopState}>

@@ -22,6 +22,8 @@ import { HomeReach } from "./HomeReach";
 import { PortForwarding } from "./PortForwarding";
 import { GameServers } from "./GameServers";
 import { Domains } from "./Domains";
+import { RouterEntry, useRouterGlance } from "./RouterEntry";
+import type { RouterGlance } from "@/lib/router-types";
 import { PublishFlow, type FlowTarget } from "./PublishFlow";
 import { ChatServerFlow, type ChatTarget } from "./ChatServerFlow";
 import { HostRedirectFlow, type HostRedirectTarget } from "./HostRedirectFlow";
@@ -43,7 +45,7 @@ const HOP_TITLE: Record<Exclude<HopId, "apps">, string> = {
   caddy: "Web server (Caddy) and certificates",
 };
 
-export function NetworkView({ initial, landing }: { initial: RoutesResponse | null; landing: Landing | null }) {
+export function NetworkView({ initial, landing, router: routerInitial }: { initial: RoutesResponse | null; landing: Landing | null; router?: RouterGlance | null }) {
   const router = useRouter();
   const { serverName } = usePrefs();
   const routes = useRoutes(initial);
@@ -52,6 +54,7 @@ export function NetworkView({ initial, landing }: { initial: RoutesResponse | nu
   const ddns = useDdns();
   const apps = useAppList();
   const cf = useApi<CloudflareStatus>("/api/cloudflare", { refresh: 60_000 });
+  const glance = useRouterGlance(routerInitial);
   const [confirm, confirmNode] = useConfirm();
 
   const [hop, setHop] = React.useState<HopId | null>(landing?.kind === "hop" ? landing.hop : null);
@@ -430,11 +433,13 @@ export function NetworkView({ initial, landing }: { initial: RoutesResponse | nu
                 checking={checking}
               >
                 {hop === "dns" && <DnsDetails status={status.data} statusError={status.error?.message ?? null} onRecheck={() => void recheck()} checking={checking} />}
-                {hop === "router" && <RouterDetails status={status.data} ddns={ddns.data} ddnsError={ddns.error?.message ?? null} cf={cf.data} />}
+                {hop === "router" && <RouterDetails status={status.data} ddns={ddns.data} ddnsError={ddns.error?.message ?? null} cf={cf.data} routerPage={!!glance.data} />}
                 {hop === "caddy" && <CaddyDetails data={data} status={status.data} onRecheck={() => void recheck()} checking={checking} onCaddyfile={() => setCaddyfile(true)} onHistory={() => setHistory(true)} />}
               </NetworkMap>
             </Panel>
           </div>
+
+          <RouterEntry glance={glance.data} />
 
           <Domains cf={cf.data} config={data.config} />
 
